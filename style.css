@@ -84,43 +84,48 @@ footer{border-top:1px solid var(--rule);color:var(--muted)}
 .cm-editor .caption-end::after{border-bottom:1px solid var(--rule);border-radius:0 0 6px 6px}
 @media(max-width:330px){.cm-editor .cm-content{--step:12px}}
 
-header.tools{flex-wrap:nowrap;justify-content:initial;gap:2px;padding:2px 4px;height:32px;box-sizing:border-box;flex:none}
-header.tools > button,.tools summary{padding:2px 5px;min-height:24px}
-header.tools h1{padding:2px 4px}
-header.tools h1:focus-visible{outline:2px solid var(--accent)}
-header.tools h1:focus-visible::after{content:attr(title);position:absolute;inset:100% 4px auto;white-space:normal;overflow-wrap:anywhere;padding:6px 8px;background:Canvas;border:1px solid var(--rule);border-radius:4px}
-.tool-icon{display:none}
-#switch-view .tool-icon{display:inline}
-#switch-view .tool-label{display:none}
-.floating #title,.floating #switch-view{display:none}
-.floating #more{margin-inline-start:auto}
-.tools #more .menu-content{right:0;left:auto;max-height:calc(100dvh - 37px);overflow:auto}
+header.tools{
+  flex-wrap:nowrap;justify-content:initial;gap:3px;padding:2px 6px;
+  min-height:34px;box-sizing:border-box;flex:none
+}
+.icon-definitions{position:absolute;pointer-events:none}
+.icon-button{
+  display:inline-grid;place-items:center;flex:none;width:30px;height:28px;
+  padding:0;border:0;border-radius:6px;background:transparent;box-sizing:border-box
+}
+.icon-button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tools #index{margin-inline-start:auto}
+.tools #index[aria-expanded=true],.tools .menu[open]>summary{background:var(--wash)}
+.tools summary.icon-button{display:grid;border:0;padding:0}
+.icon-button:focus-visible{outline-offset:-2px}
+.tools #more .menu-content{
+  right:0;left:auto;min-width:min(172px,calc(100vw - 16px));
+  max-width:calc(100vw - 16px);max-height:calc(100dvh - 72px);
+  box-sizing:border-box;overflow:auto;padding:4px;gap:0;border-color:var(--rule)
+}
+.menu-group{display:grid;gap:1px}
+.menu-group + .menu-group{border-top:1px solid var(--rule);margin-top:4px;padding-top:4px}
+.tools .menu-group button,.menu-group label{
+  text-align:start;padding:4px 8px;color:CanvasText;line-height:18px
+}
+.menu-group label{display:flex;align-items:center;gap:6px;justify-content:space-between}
+.menu-group select{min-width:0}
+#new-shot-menu{display:none}
+@media(max-width:242px){
+  .tools>#new-shot{display:none}
+  #new-shot-menu{display:block}
+}
+@media(max-width:210px){
+  header.tools{gap:1px;padding-inline:3px}
+  .tools .icon-button{width:26px}
+}
 footer{padding:4px 8px}
 footer:empty{padding:0;border:0}
 footer.quiet{position:absolute;bottom:4px;right:4px;border:0;pointer-events:none}
-@media(max-width:480px){
-  header.tools .tool-icon{display:inline}
-  header.tools .tool-label{display:none}
-  .floating .tools .tool-label{display:inline}
-  .floating .tools .tool-icon{display:none}
-}
 .window-controls{display:flex;justify-content:flex-end;align-items:center;gap:2px;height:32px;flex:none;padding-right:3px;box-sizing:border-box}
-.window-controls button{min-width:24px;padding:2px 4px}
-.window-controls #switch-view{display:inline-block}
-.read-only .window-controls #switch-view{display:none}
-.window-controls #switch-view .tool-label{display:none}
-.window-controls #switch-view .tool-icon{display:inline}
 .cm-editor .caption-hint:hover .timestamp::after{content:"添加图片说明…";position:absolute;margin-inline-start:10px;color:var(--muted);font:13px/20px system-ui,sans-serif;pointer-events:none}
 .cm-editor .caption-stamp:not(.figure-space){padding-inline-start:calc(var(--marker) + var(--depth)*var(--step) + 56px);text-indent:-48px}
 .cm-editor .caption-stamp .timestamp{min-width:40px;margin-inline-end:4px;vertical-align:baseline}
-
-body:not(.floating) header.tools{gap:6px;padding-inline:8px}
-body:not(.floating) #more{margin-inline-start:auto}
-body:not(.floating) header.tools>button{min-width:26px}
-@media(min-width:300px){
-  body:not(.floating) header.tools .tool-label{display:inline}
-  body:not(.floating) header.tools .tool-icon{display:none}
-}
 
 #video-mismatch{display:flex;gap:4px;padding:2px 6px}
 .tools button:disabled,.window-controls button:disabled{opacity:.5;cursor:default}

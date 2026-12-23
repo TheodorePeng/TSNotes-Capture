@@ -132,7 +132,7 @@ function rememberEditor(key){
 }
 
 function canConvert(view) {
-  return editor === view && writable && !transferring && !committingCapture && !editConflict && !view.composing
+  return editor === view && writable && !transferring && !committingCapture && !editConflict && !view.composing && element('library').hidden
 }
 
 function setWritable(value) {
@@ -140,7 +140,27 @@ function setWritable(value) {
   writable=value
   document.body.classList.toggle('read-only',!value || transferring)
   element('takeover').hidden=value
-  element('convert-time').disabled=!value || transferring
+  updateToolbar()
+}
+function updateToolbar(){
+  const inLibrary=!element('library').hidden
+  const canEdit=!!editor && writable && !transferring && !inLibrary
+  for(const id of ['timestamp','shot','new-shot','new-shot-menu','switch-view']){
+    element(id).disabled=!canEdit || offline
+  }
+  element('convert-time').disabled=!canEdit || editConflict
+  for(const id of ['fold','fold-all','unfold','takeover','export','export-tsnotes']){
+    element(id).disabled=inLibrary || !editor
+  }
+  updateConversionLabel()
+}
+function updateConversionLabel(){
+  const button=element('convert-time')
+  const label=editor?.state.selection.main.empty===false
+    ? '转换选中内容的时间戳' : '转换整篇笔记的时间戳'
+  if(button.title===label)return
+  button.title=label
+  button.setAttribute('aria-label',label)
 }
 function snapshotEditor(){
   const box=editor.scrollDOM.getBoundingClientRect()
@@ -232,7 +252,7 @@ function flush(){
 
 function setOffline(value){
   offline=value
-  for(const id of ['timestamp','shot','new-shot','switch-view'])element(id).disabled=value
+  updateToolbar()
   element('video-mismatch').hidden=!value
   if(value)publishedContext=null
 }
@@ -633,7 +653,7 @@ async function show(identity,stored,cursor,focus=false,restored){
     const title=filename || identity?.title || '等待视频'
     void call('floatTitle',{title}).catch(()=>{})
   }
-  if(!identity)return
+  if(!identity){updateToolbar();return}
   const doc=stored?.text ?? '- '
   const extensions=[markdown(),history(),typedTimestamps(()=>video,()=>editor && canConvert(editor)),previews,EditorView.lineWrapping,codeFolding(),
     EditorView.domEventHandlers({mousedown(event,view){
@@ -718,6 +738,7 @@ async function show(identity,stored,cursor,focus=false,restored){
       if(update.selectionSet||update.docChanged){
         inheritedScroll=undefined
         lastPosition=update.state.selection.main.head
+        updateConversionLabel()
       }
       if(update.docChanged){
         editVersion++
@@ -739,6 +760,7 @@ async function show(identity,stored,cursor,focus=false,restored){
     ? EditorView.scrollIntoView(restored.anchor,{y:'start',yMargin:Math.min(restored.offset,Math.max(0,element('editor').clientHeight-32))})
     : undefined
   editor=new EditorView({parent:element('editor'),state,scrollTo})
+  updateToolbar()
   inheritedScroll=scrollTo ? {anchor:restored.anchor,offset:restored.offset} : undefined
   // A second handoff can happen before the first layout has measured every line.
   const clearScrollAnchor=()=>{inheritedScroll=undefined}
@@ -966,18 +988,35 @@ async function refreshIndex(){
 function toggleIndex(visible){
   element('library').hidden=!visible
   element('capture').hidden=visible
-  element('index').textContent=visible?'返回笔记':'草稿索引'
-  if(visible)void refreshIndex().catch(report)
-  else{
+  const index=element('index')
+  index.title=visible?'返回笔记':'草稿索引'
+  index.setAttribute('aria-label',index.title)
+  index.setAttribute('aria-expanded',String(visible))
+  index.querySelector('use').setAttribute('href',visible?'#icon-back':'#icon-drafts')
+  element('more').open=false
+  enteringPosition=null
+  updateToolbar()
+  if(visible){
+    element('search').focus()
+    void refreshIndex().catch(report)
+  }else{
     indexRefresh++
     requestVisibleImages(visibleImages)
     scheduleMediaCheck(0)
+    if(editor)editor.focus()
+    else index.focus()
   }
 }
-element('index').onclick=()=>void flush().then(()=>{
-  const open=element('library').hidden
-  toggleIndex(open)
-}).catch(report)
+let togglingIndex=false
+element('index').onclick=()=>void (async()=>{
+  if(togglingIndex)return
+  if(editor?.composing){status('请先完成当前中文输入。');return}
+  togglingIndex=true
+  try{
+    await flush()
+    toggleIndex(element('library').hidden)
+  }finally{togglingIndex=false}
+})().catch(report)
 element('open-video').onclick=()=>void startReplay()
 element('follow-video').onclick=()=>void (async()=>{
   if(switching||transferring||capturing||editor?.composing)return
@@ -986,7 +1025,6 @@ element('follow-video').onclick=()=>void (async()=>{
   pinned=false
   await bind(true)
 })().catch(report)
-element('index-back').onclick=()=>element('index').click()
 function scheduleSearch(){
   clearTimeout(searchTimer)
   indexRefresh++
@@ -994,12 +1032,11 @@ function scheduleSearch(){
 }
 element('search').oninput=event=>{if(!event.isComposing)scheduleSearch()}
 element('search').addEventListener('compositionend',scheduleSearch)
-for(const [id,action] of [['timestamp','insertTimestamp'],['shot','captureScreenshot'],['new-shot','newBulletWithScreenshot']]){
+for(const [id,action] of [['timestamp','insertTimestamp'],['shot','captureScreenshot'],['new-shot','newBulletWithScreenshot'],['new-shot-menu','newBulletWithScreenshot']]){
   element(id).onpointerdown=()=>{enteringPosition=context()}
   element(id).onmousedown=event=>{if(editor?.hasFocus)event.preventDefault()}
   element(id).onclick=()=>{if(!enteringPosition)enteringPosition=context();void command(action)}
 }
-element('new-shot').title+='（⌥ Enter）'
 element('fold').onclick=()=>toggleFold()
 element('fold-all').onclick=()=>{if(editor)foldAll(editor)}
 element('convert-time').onmousedown=event=>event.preventDefault()
@@ -1017,8 +1054,12 @@ element('export-tsnotes').onclick=()=>void flush().then(()=>exportDraft(video?.k
 element('switch-view').title=floating?'切回侧栏':'切为浮窗'
 element('switch-view').setAttribute('aria-label',element('switch-view').title)
 document.body.classList.toggle('floating',floating)
+updateToolbar()
 element('more').addEventListener('click',event=>{
-  if(event.target.closest('button'))element('more').open=false
+  if(event.target.closest('button')){
+    if(element('more').contains(document.activeElement))element('more').querySelector('summary').focus()
+    element('more').open=false
+  }
 })
 document.addEventListener('keydown',event=>{
   if(event.key==='Escape' && element('more').open){
@@ -1034,9 +1075,6 @@ if(floating){
   controls.className='window-controls'
   document.body.prepend(controls)
   controls.append(element('switch-view'),element('close-floating'))
-  element('close-floating').textContent='×'
-  element('close-floating').setAttribute('aria-label','关闭浮窗')
-  element('close-floating').title='关闭浮窗'
 }
 element('close-floating').onclick=()=>void (async()=>{
   if(editor?.composing){status('请先完成当前中文输入。');return}

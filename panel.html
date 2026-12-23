@@ -2,17 +2,44 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TSNotes Capture</title><link rel="stylesheet" href="style.css"></head>
 <body hidden class="read-only">
+<svg width="0" height="0" class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="icon-shot" viewBox="0 0 24 24"><path d="M9 4H5a1 1 0 0 0-1 1v4m11-5h4a1 1 0 0 1 1 1v4M4 15v4a1 1 0 0 0 1 1h4m11-5v4a1 1 0 0 1-1 1h-4"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="icon-new-shot" viewBox="0 0 24 24"><path d="M9 4H5a1 1 0 0 0-1 1v4m11-5h4a1 1 0 0 1 1 1v4M4 15v4a1 1 0 0 0 1 1h4m9-6v8m-4-4h8"/><circle cx="11" cy="11" r="2"/></symbol>
+  <symbol id="icon-convert" viewBox="0 0 24 24"><path d="M11 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9l4 4v3M8 8h5m-5 4h2"/><circle cx="16.5" cy="16.5" r="4.5"/><path d="M16.5 14v2.5l1.5 1"/></symbol>
+  <symbol id="icon-switch" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14M7 12h4m-2-2 2 2-2 2"/></symbol>
+  <symbol id="icon-drafts" viewBox="0 0 24 24"><rect x="8" y="3" width="12" height="15" rx="2"/><path d="M16 21H6a2 2 0 0 1-2-2V7m8 1h4m-4 4h4"/></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path d="m11 6-6 6 6 6m-6-6h14"/></symbol>
+  <symbol id="icon-more" viewBox="0 0 24 24"><path d="M5 12h.01m6.99 0h.01m6.99 0h.01" stroke-width="3"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
 <header class="tools" aria-label="笔记操作">
-<button id="timestamp" type="button" title="插入时间戳" aria-label="插入时间戳" data-write><span class="tool-icon" aria-hidden="true">◷</span><span class="tool-label">时间戳</span></button><button id="shot" type="button" title="截图" aria-label="截图" data-write><span class="tool-icon" aria-hidden="true">▣</span><span class="tool-label">截图</span></button><button id="new-shot" type="button" title="新建列表项并截图" aria-label="新建列表项并截图" data-write><span class="tool-icon" aria-hidden="true">⊞</span><span class="tool-label">＋截图</span></button><button id="switch-view" type="button" data-write><span class="tool-icon" aria-hidden="true">◫</span><span class="tool-label">切为浮窗</span></button><button id="close-floating" type="button" hidden>关闭</button>
-<details id="more" class="menu"><summary aria-label="更多操作" title="更多操作">⋯</summary>
+  <button id="timestamp" class="icon-button" type="button" title="插入时间戳" aria-label="插入时间戳" data-write><svg aria-hidden="true"><use href="#icon-clock"/></svg></button>
+  <button id="shot" class="icon-button" type="button" title="截图" aria-label="截图" data-write><svg aria-hidden="true"><use href="#icon-shot"/></svg></button>
+  <button id="new-shot" class="icon-button" type="button" title="新建列表项并截图（⌥ Enter）" aria-label="新建列表项并截图" data-write><svg aria-hidden="true"><use href="#icon-new-shot"/></svg></button>
+  <button id="convert-time" class="icon-button" type="button" title="转换整篇笔记的时间戳" aria-label="转换整篇笔记的时间戳" data-write disabled><svg aria-hidden="true"><use href="#icon-convert"/></svg></button>
+  <button id="switch-view" class="icon-button" type="button" data-write><svg aria-hidden="true"><use href="#icon-switch"/></svg></button>
+  <button id="close-floating" class="icon-button" type="button" title="关闭浮窗" aria-label="关闭浮窗" hidden><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+  <button id="index" class="icon-button" type="button" title="草稿索引" aria-label="草稿索引" aria-controls="library" aria-expanded="false"><svg aria-hidden="true"><use href="#icon-drafts"/></svg></button>
+  <details id="more" class="menu">
+    <summary class="icon-button" aria-label="更多操作" title="更多操作"><svg aria-hidden="true"><use href="#icon-more"/></svg></summary>
     <div class="menu-content">
-<button id="index" type="button">草稿</button><button id="fold" type="button">折叠当前项</button><button id="fold-all" type="button">全部折叠</button><button id="unfold" type="button">全部展开</button><button id="takeover" type="button" hidden>在此编辑</button>
-      <button id="convert-time" type="button" disabled>转换时间戳</button>
-      <button id="export" type="button">导出 ZIP</button>
-      <button id="export-tsnotes" type="button">导出 TSNotes 格式</button>
-      <label>截图暂停 <select id="pause"><option value="auto">跟随焦点</option><option value="always">始终暂停</option><option value="never">保持播放状态</option></select></label>
-      <button id="disarm" type="button">结束本次 KM 采集</button>
-      <button id="arm" type="button">恢复本次 KM 采集</button>
+      <div class="menu-group">
+        <button id="new-shot-menu" type="button" title="⌥ Enter" data-write>新建列表项并截图</button>
+        <button id="fold" type="button">折叠当前项</button>
+        <button id="fold-all" type="button">全部折叠</button>
+        <button id="unfold" type="button">全部展开</button>
+        <button id="takeover" type="button" hidden>在此编辑</button>
+      </div>
+      <div class="menu-group">
+        <button id="export" type="button">导出 ZIP</button>
+        <button id="export-tsnotes" type="button">导出 TSNotes 格式</button>
+      </div>
+      <div class="menu-group">
+        <label>截图暂停 <select id="pause"><option value="auto">跟随焦点</option><option value="always">始终暂停</option><option value="never">保持播放状态</option></select></label>
+        <button id="disarm" type="button">结束本次 KM 采集</button>
+        <button id="arm" type="button">恢复本次 KM 采集</button>
+      </div>
     </div>
   </details>
 </header>
@@ -21,7 +48,7 @@
 <div id="video-mismatch" hidden><button id="open-video" type="button">打开对应视频</button><button id="follow-video" type="button">返回当前视频</button></div>
 <div id="editor" aria-label="笔记"></div>
 </section>
-<section id="library" hidden><button id="index-back" type="button">返回笔记</button><label>搜索草稿 <input type="search" id="search"></label><ul id="drafts"></ul></section>
+<section id="library" hidden><label>搜索草稿 <input type="search" id="search"></label><ul id="drafts"></ul></section>
 </main>
 <footer id="status" aria-live="polite"></footer>
 <script src="panel.js"></script>
