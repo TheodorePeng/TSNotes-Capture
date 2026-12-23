@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "TSNotes Capture",
+  "version": "0.2.0",
+  "minimum_chrome_version": "116",
+  "description": "在视频旁记录时间戳、截图和本地草稿。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "sidePanel",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "打开 TSNotes Capture"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "panel.html",
+        "panel.js",
+        "style.css"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ]
+}

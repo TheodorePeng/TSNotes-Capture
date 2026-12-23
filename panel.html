@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TSNotes Capture</title><link rel="stylesheet" href="style.css"></head>
+<body hidden class="read-only">
+<header class="tools" aria-label="笔记操作">
+<button id="timestamp" type="button" title="插入时间戳" aria-label="插入时间戳" data-write><span class="tool-icon" aria-hidden="true">◷</span><span class="tool-label">时间戳</span></button><button id="shot" type="button" title="截图" aria-label="截图" data-write><span class="tool-icon" aria-hidden="true">▣</span><span class="tool-label">截图</span></button><button id="new-shot" type="button" title="新建列表项并截图" aria-label="新建列表项并截图" data-write><span class="tool-icon" aria-hidden="true">⊞</span><span class="tool-label">＋截图</span></button><button id="switch-view" type="button" data-write><span class="tool-icon" aria-hidden="true">◫</span><span class="tool-label">切为浮窗</span></button><button id="close-floating" type="button" hidden>关闭</button>
+<details id="more" class="menu"><summary aria-label="更多操作" title="更多操作">⋯</summary>
+    <div class="menu-content">
+<button id="index" type="button">草稿</button><button id="fold" type="button">折叠当前项</button><button id="fold-all" type="button">全部折叠</button><button id="unfold" type="button">全部展开</button><button id="takeover" type="button" hidden>在此编辑</button>
+      <button id="convert-time" type="button" disabled>转换时间戳</button>
+      <button id="export" type="button">导出 ZIP</button>
+      <button id="export-tsnotes" type="button">导出 TSNotes 格式</button>
+      <label>截图暂停 <select id="pause"><option value="auto">跟随焦点</option><option value="always">始终暂停</option><option value="never">保持播放状态</option></select></label>
+      <button id="disarm" type="button">结束本次 KM 采集</button>
+      <button id="arm" type="button">恢复本次 KM 采集</button>
+    </div>
+  </details>
+</header>
+<main>
+<section id="capture">
+<div id="video-mismatch" hidden><button id="open-video" type="button">打开对应视频</button><button id="follow-video" type="button">返回当前视频</button></div>
+<div id="editor" aria-label="笔记"></div>
+</section>
+<section id="library" hidden><button id="index-back" type="button">返回笔记</button><label>搜索草稿 <input type="search" id="search"></label><ul id="drafts"></ul></section>
+</main>
+<footer id="status" aria-live="polite"></footer>
+<script src="panel.js"></script>
+</body></html>

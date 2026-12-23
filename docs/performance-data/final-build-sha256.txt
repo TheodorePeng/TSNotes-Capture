@@ -1,0 +1,3 @@
+2b515b425a903f6b17ab8979b07b8589d6066f334f3086ccbdd8d3479157ac96  TSNotes-Capture/dist/panel.js
+3177f5109e9034ea4f36a2b05934beec2006d4ff65dc688b71ea5e2c31c00dd2  TSNotes-Capture/dist/worker.js
+14698a3c6f8a993ccdbc6d4e7e24e65c63d75f3ad232ac02a4b73fbaebee33b6  TSNotes-Capture/dist/media.js

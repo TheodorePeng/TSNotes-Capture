@@ -1,0 +1,2 @@
+{"kind":"capture","variant":"after","median":{"ms":12.006916999999987,"count":1,"encoded":136536},"range":[9.771415999999988,29.026958000000036]}
+{"kind":"index","variant":"after","median":{"ms":0.4293749999999932,"count":0,"encoded":0},"range":[0.16300000000001091,3.2787910000000124]}

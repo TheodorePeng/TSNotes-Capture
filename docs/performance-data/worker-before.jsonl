@@ -1,0 +1,2 @@
+{"kind":"capture","variant":"before","median":{"ms":820.7782910000024,"count":50,"encoded":6826800},"range":[617.1003750000018,1088.6578339999996]}
+{"kind":"index","variant":"before","median":{"ms":683.2981250000012,"count":50,"encoded":6826800},"range":[525.5009590000009,839.2928329999995]}

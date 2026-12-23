@@ -1,0 +1,3 @@
+341d77a373fdb5a80441c3f42eb9a83262ea85873127559a9360c07d48e1d459  /tmp/capture-perf.fqVBOR/optimized/dist/panel.js
+6c2f330f2dab31ca5bba11efdb98c80e8026f4b51fbd22c59ccb2bf73758c450  /tmp/capture-perf.fqVBOR/optimized/dist/worker.js
+14698a3c6f8a993ccdbc6d4e7e24e65c63d75f3ad232ac02a4b73fbaebee33b6  /tmp/capture-perf.fqVBOR/optimized/dist/media.js
