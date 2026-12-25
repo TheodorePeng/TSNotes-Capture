@@ -28,7 +28,7 @@ header button,.tools button,.menu summary{white-space:nowrap}
 .menu-content{position:absolute;right:0;z-index:6;min-width:max-content;display:grid;gap:5px;padding:7px;background:Canvas;border:1px solid #8887;border-radius:7px;box-shadow:0 3px 10px #0003}
 .tools .menu-content{left:0;right:auto}
 .read-only [data-write]{display:none}
-.tools #index{margin-inline-start:auto}
+.tools #source-mode{margin-inline-start:auto}
 footer{font-size:12px;color:GrayText}
 
 /* A single scrolling surface keeps the toolbar and save receipt in view. */
@@ -94,8 +94,8 @@ header.tools{
   padding:0;border:0;border-radius:6px;background:transparent;box-sizing:border-box
 }
 .icon-button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.tools #index{margin-inline-start:auto}
-.tools #index[aria-expanded=true],.tools .menu[open]>summary{background:var(--wash)}
+.tools #source-mode{margin-inline-start:auto}
+.tools #source-mode[aria-pressed=true],.tools #index[aria-expanded=true],.tools .menu[open]>summary{background:var(--wash)}
 .tools summary.icon-button{display:grid;border:0;padding:0}
 .icon-button:focus-visible{outline-offset:-2px}
 .tools #more .menu-content{
@@ -112,12 +112,14 @@ header.tools{
 .menu-group select{min-width:0}
 #new-shot-menu{display:none}
 @media(max-width:242px){
+  header.tools{gap:2px}
+  .tools .icon-button{width:26px}
   .tools>#new-shot{display:none}
   #new-shot-menu{display:block}
 }
 @media(max-width:210px){
   header.tools{gap:1px;padding-inline:3px}
-  .tools .icon-button{width:26px}
+  .tools .icon-button{width:24px}
 }
 footer{padding:4px 8px}
 footer:empty{padding:0;border:0}
@@ -127,7 +129,18 @@ footer.quiet{position:absolute;bottom:4px;right:4px;border:0;pointer-events:none
 .cm-editor .caption-stamp:not(.figure-space){padding-inline-start:calc(var(--marker) + var(--depth)*var(--step) + 56px);text-indent:-48px}
 .cm-editor .caption-stamp .timestamp{min-width:40px;margin-inline-end:4px;vertical-align:baseline}
 
-#video-mismatch{display:flex;gap:4px;padding:2px 6px}
+#video-mismatch{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 6px}
+#connection-message{color:var(--muted);font-size:12px}
 .tools button:disabled,.window-controls button:disabled{opacity:.5;cursor:default}
 
 .capture-image-placeholder{width:100%;aspect-ratio:16/9;background:var(--wash);color:var(--muted)}
+
+.source-mode #editor .cm-content{font-family:ui-monospace,monospace}
+.source-mode .tools :is(#timestamp,#shot,#new-shot,#convert-time),
+.source-mode #more :is(#new-shot-menu,#fold,#fold-all,#unfold){display:none}
+#source-warning,#image-cleanup{max-width:min(300px,calc(100vw - 40px));padding:12px;border:1px solid var(--rule);border-radius:8px}
+#source-warning ul{padding-inline-start:20px}
+
+.draft-index-open .tools>button[data-write],
+.draft-index-open #source-mode{display:none}
+.draft-index-open #index{margin-inline-start:auto}

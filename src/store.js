@@ -58,3 +58,44 @@ export function removeDraft(key,revision) {
     }
   })
 }
+
+
+// Read references and inspect attachments in the same transaction. In cleanup
+// mode, the caller also supplies the exact IDs shown in the confirmed preview.
+export async function unreferencedImages(protectedDrafts, confirmedIds) {
+  const db=await database()
+  try {
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction(['drafts','images'],confirmedIds ? 'readwrite' : 'readonly')
+      const result={ids:[],bytes:0}
+      const referenced=new Set()
+      tx.oncomplete=()=>resolve(result)
+      tx.onabort=()=>reject(tx.error ?? Error('图片清理未完成。'))
+      const drafts=tx.objectStore('drafts').openCursor()
+      drafts.onsuccess=()=>{
+        const cursor=drafts.result
+        if(cursor){
+          // Include filenames in partially edited Markdown as well.
+          for(const [id] of cursor.value.text.matchAll(/[a-f\d-]+\.webp/gi)){
+            referenced.add(id.toLowerCase())
+          }
+          cursor.continue()
+          return
+        }
+        const images=tx.objectStore('images').openCursor()
+        images.onsuccess=()=>{
+          const image=images.result
+          if(!image)return
+          const {id,key,blob}=image.value
+          if(!protectedDrafts.has(key) && !referenced.has(id.toLowerCase()) &&
+             (!confirmedIds || confirmedIds.has(id))){
+            result.ids.push(id)
+            result.bytes+=blob.size
+            if(confirmedIds)image.delete()
+          }
+          image.continue()
+        }
+      }
+    })
+  } finally { db.close() }
+}

@@ -4,7 +4,7 @@ import { CommandError, commandEvent, externalRequest, replyCodes, resultEvent } 
 
 if (!globalThis.tsnotesCaptureInstalled) {
   globalThis.tsnotesCaptureInstalled = true
-  let lastUrl, lastSource, pendingSource
+  let lastKey, lastSource, pendingSwitch
   function target() {
     const visible = [...document.querySelectorAll('video')].filter(video=>video.getClientRects().length && video.readyState >= 2 && video.videoWidth)
     const playing = visible.filter(video=>!video.paused)
@@ -20,13 +20,17 @@ if (!globalThis.tsnotesCaptureInstalled) {
     }
     if (!video) throw new CommandError('video_not_ready','请等待视频就绪，或只保留一个目标播放器。')
     if (video.mediaKeys) throw new CommandError('protected_video','受保护的视频无法采集。')
-    if (lastUrl && lastUrl !== location.href && lastSource === video.currentSrc && /(^|\.)baidu\.com$/.test(location.hostname)) pendingSource = lastSource
-    lastUrl = location.href
-    lastSource = video.currentSrc
-    if (pendingSource === lastSource) throw new CommandError('target_changed','正在切换视频，等待新播放器就绪。')
-    pendingSource = undefined
     const identity = videoIdentity(location.href, video.currentSrc, document.title)
     if (!identity) throw Error('无法确定此视频的稳定身份。')
+    if (lastKey && lastKey !== identity.key && lastSource === video.currentSrc && /(^|\.)baidu\.com$/.test(location.hostname)) {
+      pendingSwitch ??= {key:lastKey, source:lastSource}
+    }
+    if (pendingSwitch?.source === video.currentSrc && pendingSwitch.key !== identity.key) {
+      throw new CommandError('target_changed','正在切换视频，等待新播放器就绪。')
+    }
+    pendingSwitch = undefined
+    lastKey = identity.key
+    lastSource = video.currentSrc
     if (Number.isFinite(video.duration)) identity.duration = video.duration
     return {video, identity}
   }
@@ -40,6 +44,7 @@ if (!globalThis.tsnotesCaptureInstalled) {
       openFloating(message.token,message.bounds)
       return true
     }
+    if(message.action === 'probe' && message.identityOnly)return {identity}
     let ms = Math.round(video.currentTime*1000)
     if (!Number.isFinite(ms)) throw Error('播放器时间不可用。')
     if (message.action === 'seek') {

@@ -1,18 +1,48 @@
 import { replay } from './replay.js'
-import { authenticateFrame, claimDraft, forgetFloat, isAuthorizedFrame, isFrame, openFloat, openSide, ownsDraft, releaseDraft } from './windows.js'
+import { authenticateFrame, claimDraft, forgetFloat, isAuthorizedFrame, isFrame, openFloat, openSide, ownsDraft, releaseDraft, sourceEditing, undoProtectedDrafts } from './windows.js'
 import { captureEdit } from './domain.js'
-import { getDraft,saveDraft,imagesFor,imageFor,imageKeysFor,listDrafts,removeDraft } from './store.js'
+import { getDraft,saveDraft,imagesFor,imageFor,imageKeysFor,listDrafts,removeDraft,unreferencedImages } from './store.js'
 import { CommandError, externalActions } from './bridge.js'
 
 const actions = ['insertTimestamp','captureScreenshot','newBulletWithTimestamp','newBulletWithScreenshot','togglePlayback']
 const contexts = new Map()
 const viewActions = ['claimDraft','releaseDraft','renewDraft','getDraft','listDrafts','imagesFor','imageKeysFor',
-  'saveDraft','removeDraft','openFloat','closeFloat','openSide','claimFloat','pasteImage','floatTitle']
+  'saveDraft','removeDraft','previewImageCleanup','cleanUnusedImages','openFloat','closeFloat','openSide','claimFloat','pasteImage','floatTitle']
 let queue=Promise.resolve()
 const keyFor=id=>'capture-session-'+id
 
+const cleanupPreviews = new Map()
+
+async function imageCleanup(message,sender) {
+  if(!sender.documentId)throw Error('无法识别草稿索引窗口。')
+  const now=Date.now()
+  for(const [document,preview] of cleanupPreviews){
+    if(preview.expires<=now)cleanupPreviews.delete(document)
+  }
+  if(message.type==='previewImageCleanup'){
+    cleanupPreviews.delete(sender.documentId)
+    const {ids,bytes}=await unreferencedImages(await undoProtectedDrafts())
+    const token=ids.length ? crypto.randomUUID() : null
+    if(token)cleanupPreviews.set(sender.documentId,{token,ids,expires:Date.now()+120000})
+    return {token,count:ids.length,bytes}
+  }
+  const preview=cleanupPreviews.get(sender.documentId)
+  if(!preview || preview.token!==message.token)throw Error('清理预览已失效，请重新扫描。')
+  cleanupPreviews.delete(sender.documentId)
+  const {ids,bytes}=await unreferencedImages(await undoProtectedDrafts(),new Set(preview.ids))
+  return {count:ids.length,bytes}
+}
+
 async function media(tabId,action,parameters={}) {
-  const reply=await chrome.tabs.sendMessage(tabId,{type:'media',action,...parameters},{frameId:0})
+  let reply
+  try {
+    reply=await chrome.tabs.sendMessage(tabId,{type:'media',action,...parameters},{frameId:0})
+  } catch(error) {
+    if(/Receiving end does not exist/i.test(error.message)){
+      throw new CommandError('receiver_missing','视频页脚本尚未连接。')
+    }
+    throw error
+  }
   if (!reply || reply.error) throw new CommandError(reply?.code ?? 'extension_unavailable',reply?.error || '视频页未响应。')
   return reply.data
 }
@@ -27,13 +57,17 @@ chrome.action.onClicked.addListener(tab=>{
     .then(()=>chrome.runtime.sendMessage({type:'captureMediaChanged',tabId:tab.id}))
     .catch(()=>{})
 })
-function endSession(tabId) {
+function endSession(tabId, preserveDisabled=false) {
+  const field=keyFor(tabId)
   contexts.delete(tabId)
-  void chrome.storage.session.remove(keyFor(tabId))
+  queue=queue.catch(()=>{}).then(async()=>{
+    const session=(await chrome.storage.session.get(field))[field]
+    if(!preserveDisabled || !session?.disabled)await chrome.storage.session.remove(field)
+  })
   void forgetFloat(tabId)
 }
-chrome.tabs.onRemoved.addListener(endSession)
-chrome.tabs.onUpdated.addListener((id,change)=>{if(change.status==='loading')endSession(id)})
+chrome.tabs.onRemoved.addListener(id=>endSession(id))
+chrome.tabs.onUpdated.addListener((id,change)=>{if(change.status==='loading')endSession(id,true)})
 
 async function run(message,sender) {
   const external=message.type==='external'
@@ -57,6 +91,7 @@ async function run(message,sender) {
     if(!await isAuthorizedFrame(sender))throw Error('浮窗未获授权。')
   }
   const id=external || embedded ? sender.tab?.id : message.tabId
+  if(message.type==='previewImageCleanup' || message.type==='cleanUnusedImages')return imageCleanup(message,sender)
   if(message.type==='listDrafts')return listDrafts()
   if(message.type==='getDraft')return (await getDraft(message.key)) ?? null
   if(message.type==='imageKeysFor')return imageKeysFor(message.key)
@@ -113,7 +148,7 @@ async function run(message,sender) {
     return true
   }
   if (message.type==='context') {
-    if(!await ownsDraft(sender,message.context.key,message.context.dirty))return false
+    if(!await ownsDraft(sender,message.context.key,message.context.dirty,message.context.sourceMode))return false
     contexts.set(id,message.context)
     return true
   }
@@ -127,14 +162,27 @@ async function run(message,sender) {
     await media(target.id,'probe',{key:message.key})
     return openSide(target.id,sender,message)
   }
-  if (message.type==='probe') return media(id,'probe')
+  if (message.type==='probe') {
+    try{return await media(id,'probe',{identityOnly:true})}
+    catch(error){
+      if(error.code!=='receiver_missing' || !message.recover || embedded)throw error
+      try{await inject(id)}
+      catch(error){
+        if(/Cannot access|permission|not allowed/i.test(error.message)){
+          throw new CommandError('access_required','请点击浏览器工具栏的 TSNotes Capture 图标。')
+        }
+        throw error
+      }
+      return media(id,'probe',{identityOnly:true})
+    }
+  }
   if(message.type==='sampleTime'){
     if(!await ownsDraft(sender,message.key))throw Error('当前窗口没有此草稿的编辑权。')
     return media(id,'probe',{key:message.key})
   }
   if (message.type==='arm') {
     if(!message.automatic)await inject(id)
-    const {identity}=await media(id,'probe',{key:message.key})
+    const {identity}=await media(id,'probe',{key:message.key,identityOnly:true})
     const field=keyFor(id)
     const previous=(await chrome.storage.session.get(field))[field]
     if(!message.automatic || previous?.key!==identity.key){
@@ -161,6 +209,9 @@ async function run(message,sender) {
     if(message.action==='status'){
       await media(id,'probe',{key:session.key,expectedUrl:message.expectedUrl})
       return true
+    }
+    if(message.action!=='togglePlayback' && await sourceEditing(session.key)){
+      throw new CommandError('draft_busy','请返回笔记模式后再采集。')
     }
     if(session.requests.includes(message.id))throw new CommandError('duplicate_request','此请求已处理。')
     if(Date.now()-session.last<350)throw new CommandError('rate_limited','命令过于频繁。')

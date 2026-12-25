@@ -1,14 +1,15 @@
-import { EditorState,Prec,StateEffect,Transaction } from '@codemirror/state'
+import { Compartment,EditorState,Prec,StateEffect,Transaction } from '@codemirror/state'
 import { EditorView,keymap,Decoration,WidgetType,ViewPlugin } from '@codemirror/view'
 import { defaultKeymap,history,historyField,historyKeymap } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { foldService,codeFolding,foldCode,unfoldCode,foldAll,unfoldAll,foldedRanges,foldState } from '@codemirror/language'
 import { makeExport } from './export.js'
-import { outline } from './outline.js'
+import { bulletFor, indentation, outline, subtreeEnd } from './outline.js'
 import { captionAt,captionTimestampChange,figureAt,remainingFigureParts,blankAfterFigure } from './figure.js'
 
 import { convertSelection, pasteTimestampText, typedTimestamps } from './timestamp-editor.js'
-import { timestamp } from './domain.js'
+import { sourceIssues } from './source-mode.js'
+import { draftTitle, timestamp } from './domain.js'
 
 const floating=window.parent!==window
 const clientId=crypto.randomUUID()
@@ -16,6 +17,20 @@ let authorized=!floating
 let hostTab
 let writable=false
 let transferring=false
+const noteMode=new Compartment()
+let sourceMode=false
+let sourceFolds=[]
+let sourceBaseline=[]
+let sourceTogglePending=false
+let noteExtensions
+const sourceExtensions=EditorView.domEventHandlers({
+  paste(event){
+    if(event.clipboardData?.getData('text/plain'))return false
+    if(![...event.clipboardData?.files ?? []].some(file=>file.type.startsWith('image/')))return false
+    status('请返回笔记模式粘贴图片。')
+    return true
+  }
+})
 const stateFields={history:historyField,folds:foldState}
 
 const element=id=>document.getElementById(id)
@@ -30,6 +45,7 @@ const status=message=>{
   }
 }
 let tabId, video, draft, editor, binding=0, offline=false, timer, navigation=0
+let connectionReason=null
 let saving=Promise.resolve()
 let unsavedSince=0
 const imageRefresh=StateEffect.define()
@@ -48,7 +64,7 @@ const editorSnapshots=new Map()
 
 async function call(type,parameters={}) {
   const response=await chrome.runtime.sendMessage({type,tabId,clientId,...parameters})
-  if (!response || response.error) throw Error(response?.error || '当前标签页尚未激活。请点击该页工具栏的扩展图标。')
+  if (!response || response.error) throw Object.assign(Error(response?.error || '当前标签页尚未激活。请点击该页工具栏的扩展图标。'),{code:response?.code})
   return response.data
 }
 const getDraft=key=>call('getDraft',{key})
@@ -132,7 +148,7 @@ function rememberEditor(key){
 }
 
 function canConvert(view) {
-  return editor === view && writable && !transferring && !committingCapture && !editConflict && !view.composing && element('library').hidden
+  return !sourceMode && editor === view && writable && !transferring && !committingCapture && !editConflict && !view.composing && element('library').hidden
 }
 
 function setWritable(value) {
@@ -144,6 +160,8 @@ function setWritable(value) {
 }
 function updateToolbar(){
   const inLibrary=!element('library').hidden
+  document.body.classList.toggle('draft-index-open',inLibrary)
+  element('clean-images').hidden=!inLibrary
   const canEdit=!!editor && writable && !transferring && !inLibrary
   for(const id of ['timestamp','shot','new-shot','new-shot-menu','switch-view']){
     element(id).disabled=!canEdit || offline
@@ -152,6 +170,12 @@ function updateToolbar(){
   for(const id of ['fold','fold-all','unfold','takeover','export','export-tsnotes']){
     element(id).disabled=inLibrary || !editor
   }
+  const sourceButton=element('source-mode')
+  sourceButton.disabled=inLibrary || !editor || transferring
+  sourceButton.title=sourceMode ? '返回笔记' : '查看源码'
+  sourceButton.setAttribute('aria-label',sourceButton.title)
+  sourceButton.setAttribute('aria-pressed',String(sourceMode))
+  document.body.classList.toggle('source-mode',sourceMode)
   updateConversionLabel()
 }
 function updateConversionLabel(){
@@ -173,6 +197,9 @@ function snapshotEditor(){
     offset:inheritedScroll?.offset ?? (visible ? Math.max(0,caret.top-box.top) : 0),
     revision:draft?.revision ?? 0,
     editor:editor.state.toJSON(stateFields),
+    sourceMode,
+    sourceFolds,
+    sourceBaseline,
     position:lastPosition,
     focused:true
   }
@@ -198,14 +225,14 @@ async function switchView(){
 function report(error){status(error.message ?? String(error))}
 function context(){
   let position=lastPosition
-  if (editor && position!=null) {
+  if (editor && !sourceMode && position!=null) {
     const doc=editor.state.doc
     const item=bulletFor(doc,doc.lineAt(Math.min(position,doc.length)).number)
     if (item) foldedRanges(editor.state).between(item.to,item.to,(from)=>{
       if (from===item.to) position=null
     })
   }
-  return {key:video?.key,revision:draft?.revision ?? 0,position,focused:editor?.hasFocus ?? false,dirty:!!editor && editor.state.doc.toString()!==(draft?.text ?? '- ')}
+  return {sourceMode,key:video?.key,revision:draft?.revision ?? 0,position,focused:editor?.hasFocus ?? false,dirty:!!editor && editor.state.doc.toString()!==(draft?.text ?? '- ')}
 }
 let contextTimer, publishedContext
 function publishContext(){
@@ -227,7 +254,7 @@ function publishContext(){
   }
   // Publish a dirty transition before the external capture path can use
   // a previously clean cursor. Coalesce later cursor movement.
-  if(!previous || previous.key!==next.key || previous.dirty!==next.dirty || previous.revision!==next.revision)transmit()
+  if(!previous || previous.key!==next.key || previous.sourceMode!==next.sourceMode || previous.dirty!==next.dirty || previous.revision!==next.revision)transmit()
   else if(!contextTimer)contextTimer=setTimeout(transmit,150)
 }
 function flush(){
@@ -250,7 +277,18 @@ function flush(){
   return saving
 }
 
-function setOffline(value){
+function setOffline(value,reason='waiting'){
+  connectionReason=value?reason:null
+  const messages={
+    waiting:'正在重新连接视频…', unavailable:'视频连接已断开',
+    access:'请点击浏览器工具栏的 TSNotes Capture 图标，恢复页面访问。',
+    mismatch:'当前标签页播放的是另一部视频。'
+  }
+  element('connection-message').textContent=value?messages[reason]:''
+  element('reconnect').hidden=reason!=='unavailable'
+  element('follow-video').hidden=reason!=='mismatch'
+  element('open-video').hidden=reason==='waiting'
+
   offline=value
   updateToolbar()
   element('video-mismatch').hidden=!value
@@ -272,8 +310,12 @@ async function startReplay(ms){
   try{
     await flush()
     if(replayRequest!==request||video?.key!==key)return
+    if(!pinned && ms!=null && offline && connectionReason==='unavailable')await bind()
+    if(replayRequest!==request||video?.key!==key)return
     if(!pinned && !offline && ms!=null){
-      const result=await call('seek',{tabId:oldTab,key,ms})
+      const observed=navigation
+      const result=await retryMissingReceiver(()=>call('seek',{tabId:oldTab,key,ms}),
+        ()=>replayRequest===request && video?.key===key && tabId===oldTab && observed===navigation)
       if(replayRequest===request && result.playing===false)status('已定位，请在视频页点击播放。')
       if(replayRequest===request)replayRequest=null
       return
@@ -339,23 +381,7 @@ async function checkReplay(){
 }
 
 async function checkPinned(){
-  if(!pinned||!video||switching||transferring)return
-  const key=video.key
-  const observed=navigation
-  const active=floating ? {id:hostTab} : (await chrome.tabs.query({active:true,currentWindow:true}))[0]
-  const result=active?.id==null ? null : await call('probe',{tabId:active.id}).catch(()=>null)
-  if(observed!==navigation||key!==video?.key||replayRequest||!pinned)return
-  const matches=result?.identity.key===key
-  const wasOffline=offline
-  setOffline(!matches)
-  if(matches){
-    video.duration=result.identity.duration
-    tabId=active.id
-    if(writable && wasOffline){
-      await call('arm',{automatic:true,key})
-      publishContext()
-    }
-  }
+  if(pinned && !replayRequest)await bind()
 }
 
 async function selectDraft(item){
@@ -494,14 +520,6 @@ const previews=ViewPlugin.fromClass(class {
   }
 },{decorations:instance=>instance.decorations,provide:plugin=>EditorView.atomicRanges.of(view=>view.plugin(plugin)?.decorations ?? Decoration.none)})
 
-function bulletFor(doc,number){
-  for(let n=number;n>0;n--){
-    const line=doc.line(n)
-    if(/^\s*- /.test(line.text))return line
-  }
-  return null
-}
-const indentation=line=>line.text.match(/^\s*/)[0].length
 function hasChildren(doc,bullet){
   for(let i=bullet.number+1;i<=doc.lines;i++){
     const next=doc.line(i)
@@ -509,27 +527,16 @@ function hasChildren(doc,bullet){
   }
   return false
 }
-function subtreeEnd(doc,bullet){
-  const indent=indentation(bullet)
-  let last=bullet
-  for(let n=bullet.number+1;n<=doc.lines;n++){
-    const line=doc.line(n)
-    if(line.text.trim()&&indentation(line)<=indent)break
-    if(line.text.trim())last=line
-  }
-  return last
-}
 function newLine(view,soft=false){
   if(view.composing)return false
   const {doc,selection}=view.state
   const cursor=selection.main.head
   const line=doc.lineAt(cursor)
-  const bullet=bulletFor(doc,figureAt(doc,cursor)?.start ?? line.number)
+  const figure=figureAt(doc,cursor)
+  const bullet=bulletFor(doc,figure ? figure.start-1 : line.number)
   if(!bullet)return false
   const indent=indentation(bullet)
-  const end=subtreeEnd(doc,bullet)
   if(soft){
-    const figure=figureAt(doc,cursor)
     if(figure && !captionAt(doc,cursor))return true
     if(figure){
       const caption=captionAt(doc,cursor)
@@ -542,6 +549,7 @@ function newLine(view,soft=false){
     view.dispatch(view.state.replaceSelection('\n'+prefix))
     return true
   }
+  const end=subtreeEnd(doc,bullet,figure)
   if(bullet.number===line.number && !line.text.slice(indent+2).trim() && end.number===line.number){
     const replacement=indent>0 ? ' '.repeat(Math.max(0,indent-4))+'- ' : ''
     view.dispatch({changes:{from:line.from,to:line.to,insert:replacement},selection:{anchor:line.from+replacement.length}})
@@ -653,9 +661,12 @@ async function show(identity,stored,cursor,focus=false,restored){
     const title=filename || identity?.title || '等待视频'
     void call('floatTitle',{title}).catch(()=>{})
   }
-  if(!identity){updateToolbar();return}
+  if(!identity){sourceMode=false;updateToolbar();return}
   const doc=stored?.text ?? '- '
-  const extensions=[markdown(),history(),typedTimestamps(()=>video,()=>editor && canConvert(editor)),previews,EditorView.lineWrapping,codeFolding(),
+  sourceMode=restored?.sourceMode===true && restored.revision===(stored?.revision ?? 0) && restored.editor?.doc===doc
+  sourceFolds=sourceMode ? restored.sourceFolds ?? [] : []
+  sourceBaseline=sourceMode ? restored.sourceBaseline ?? [] : []
+  noteExtensions=[markdown(),typedTimestamps(()=>video,()=>editor && canConvert(editor)),previews,codeFolding(),
     EditorView.domEventHandlers({mousedown(event,view){
       const row=event.target.closest?.('.caption-row')
       if(!row||event.button!==0||event.shiftKey||event.target.closest('button'))return false
@@ -675,9 +686,9 @@ async function show(identity,stored,cursor,focus=false,restored){
         const figure=figureAt(doc,range.head)
         if(figure && range.from===figure.from && range.to===figure.to)return true
       }
-      if(event.key!=='Enter'||!event.altKey||event.metaKey||event.ctrlKey||event.shiftKey)return false
+      if(event.key!=='Enter'||event.altKey===event.ctrlKey||event.metaKey||event.shiftKey)return false
       if(event.isComposing||view.composing||event.keyCode===229)return false
-      if(!event.repeat)void command('newBulletWithScreenshot')
+      if(!event.repeat)void command(event.altKey?'captureScreenshot':'newBulletWithScreenshot')
       return true
     },paste(event,view){
       const file=[...event.clipboardData?.files ?? []].find(item=>/^image\/(png|jpeg|webp|gif)$/i.test(item.type))
@@ -711,7 +722,6 @@ async function show(identity,stored,cursor,focus=false,restored){
       const changes=remainingFigureParts(tr.startState.doc,tr.changes)
       return changes.length ? [tr,{changes,sequential:true}] : tr
     }),
-    EditorState.changeFilter.of(transaction=>!transaction.docChanged || internal || (writable && !transferring && !committingCapture)),
     foldService.of((state,from)=>{
       const line=state.doc.lineAt(from)
       if(!/^\s*- /.test(line.text))return null
@@ -732,7 +742,11 @@ async function show(identity,stored,cursor,focus=false,restored){
       {key:'Tab',run:view=>indentItem(view,1),shift:view=>indentItem(view,-1)},
       {key:'Mod-Enter',run:view=>{if(view.composing)return false;void command('newBulletWithTimestamp');return true}},
       {key:'Mod-b',run:view=>{if(view.composing)return false;view.dispatch(view.state.replaceSelection('**'+view.state.sliceDoc(view.state.selection.main.from,view.state.selection.main.to)+'**'));return true}}
-    ])),keymap.of([...historyKeymap,...defaultKeymap]),
+    ]))]
+  const extensions=[history(),EditorView.lineWrapping,
+    noteMode.of(sourceMode ? sourceExtensions : noteExtensions),
+    EditorState.changeFilter.of(transaction=>!transaction.docChanged || internal || (writable && !transferring && !committingCapture)),
+    keymap.of([...historyKeymap,...defaultKeymap]),
     EditorView.updateListener.of(update=>{
       if(internal)return
       if(update.selectionSet||update.docChanged){
@@ -741,6 +755,11 @@ async function show(identity,stored,cursor,focus=false,restored){
         updateConversionLabel()
       }
       if(update.docChanged){
+        if(sourceMode){
+          sourceFolds=sourceFolds.map(({from,to})=>({
+            from:update.changes.mapPos(from,-1),to:update.changes.mapPos(to,1)
+          })).filter(({from,to})=>from<to)
+        }
         editVersion++
         status('保存中')
         publishContext()
@@ -771,33 +790,71 @@ async function show(identity,stored,cursor,focus=false,restored){
 }
 
 let switching=false, pendingBind=false
-async function bind(force=false){
+let reconnectAttempt=0
+let loadingVideo=false
+
+const reconnectDelays=[500,1000,2000,4000]
+function showProbeFailure(error){
+  if(!editor)return status(error.message)
+  if(error.code==='access_required'){
+    reconnectAttempt=reconnectDelays.length
+    setOffline(true,'access')
+  }else if(['receiver_missing','video_not_ready','target_changed'].includes(error.code) &&
+      reconnectAttempt<reconnectDelays.length){
+    setOffline(true)
+  }else setOffline(true,'unavailable')
+}
+async function bind(force=false, duringCapture=false){
   if(force && switching){pendingBind=true;return}
-  if(!authorized || switching || transferring || pinned || capturing || editConflict)return
+  if(!authorized || switching || transferring || (capturing && !duringCapture) || editConflict || (loadingVideo && !force))return
   switching=true
   const observed=navigation
   try{
     const active=floating ? {id:hostTab} : (await chrome.tabs.query({active:true,currentWindow:true}))[0]
-    if(active?.id==null)return
+    if(active?.id==null || observed!==navigation)return
     const oldId=tabId
-    let result
+    let identity
     try {
-      result=await chrome.runtime.sendMessage({type:'probe',tabId:active.id})
-      if(result?.error)throw Error(result.error)
+      const result=await call('probe',{tabId:active.id,recover:oldId===active.id && !!video})
+      identity=result?.identity
     } catch(error){
-      if(oldId!==active.id || !editor)status(error.message)
-      if(editor)setOffline(true)
+      if(observed===navigation){
+        if(editor && active.id!==oldId)setOffline(true,'unavailable')
+        else showProbeFailure(error)
+      }
       return
     }
-    if(observed!==navigation || !result?.data)return
-    if(!force && oldId===active.id && video?.key===result.data.identity.key){
-      video.duration=result.data.identity.duration
+    if(observed!==navigation || !identity)return
+    if(video && video.key!==identity.key && !force){
+      setOffline(true,'mismatch')
+      return
+    }
+    if(!force && video?.key===identity.key){
+      const recovering=offline || oldId!==active.id
+      if(recovering && writable){
+        const key=video.key
+        try {
+          if(!await call('renewDraft',{tabId:active.id,key,dirty:context().dirty}))setWritable(false)
+          if(observed!==navigation)return
+          if(writable){
+            await call('arm',{tabId:active.id,automatic:true,key})
+            if(observed!==navigation)return
+            await call('context',{tabId:active.id,context:context()})
+          }
+        }catch(error){
+          if(observed===navigation)showProbeFailure(error)
+          return
+        }
+      }
+      if(observed!==navigation)return
+      tabId=active.id
+      video.duration=identity.duration
+      reconnectAttempt=0
       setOffline(false)
       return
     }
     await flush()
     if(observed!==navigation||pinned)return
-    const identity=result.data.identity
     if(writable&&video?.key&&video.key!==identity.key){
       rememberEditor(video.key)
       await call('clearContext')
@@ -818,27 +875,46 @@ async function bind(force=false){
   } finally {
     switching=false
     if(pendingBind){pendingBind=false;void bind(true).catch(report)}
+    else if(mediaTimer==null)scheduleMediaCheck()
   }
 }
 let capturing=false, committingCapture=false
+async function retryMissingReceiver(operation, stillCurrent){
+  try{return await operation()}
+  catch(error){
+    // A missing receiver guarantees the command never reached the page.
+    if(error.code!=='receiver_missing' || !stillCurrent())throw error
+    reconnectAttempt=0
+    setOffline(true)
+    await bind(false,true)
+    if(offline || !stillCurrent())throw error
+    return operation()
+  }
+}
 async function command(action){
-  if(capturing)return
+  if(capturing || sourceMode)return
   capturing=true
   try{
-    if(!writable||transferring||!video||offline||replayRequest||switching||editConflict||editor?.composing)throw Error('请先绑定当前视频。')
+    if(!writable||transferring||!video||replayRequest||switching||editConflict||editor?.composing)throw Error('请先绑定当前视频。')
     const previous=editor
     const key=video.key
     const sourceTab=tabId
     const focused=enteringPosition?.focused ?? previous.hasFocus
     const position=enteringPosition ? enteringPosition.position : context().position
     const initialDoc=previous.state.doc
+    const initialSelection=previous.state.selection
+    const observed=navigation
+    const stillCurrent=()=>previous===editor && initialDoc===previous.state.doc &&
+      initialSelection.eq(previous.state.selection) && video?.key===key && tabId===sourceTab && writable && observed===navigation
     enteringPosition=null
+    if(offline && (connectionReason==='waiting' || connectionReason==='unavailable'))await bind(false,true)
+    if(offline || !stillCurrent())throw Error('请先绑定当前视频。')
     await flush()
     const caption=action==='insertTimestamp' && position!=null && captionAt(initialDoc,position)
-    const unchanged=()=>previous===editor && initialDoc===previous.state.doc && video?.key===key && tabId===sourceTab && writable && !offline
+    const unchanged=()=>stillCurrent() && !offline
     if(!unchanged())throw Error('编辑位置已变化，请重试。')
     if(caption){
-      const {ms}=await call('sampleTime',{key})
+      const {ms}=await retryMissingReceiver(()=>call('sampleTime',{key}),stillCurrent)
       if(!unchanged()||previous.composing||previous.state.selection.main.head!==position)throw Error('图注已变化，请重新插入时间戳。')
       const changes=captionTimestampChange(initialDoc,caption,timestamp(ms))
       previous.dispatch({changes,userEvent:'input.capture'})
@@ -847,7 +923,8 @@ async function command(action){
     }else{
       // Keep the saved editor revision stable while the worker commits the attachment.
       committingCapture=true
-      const result=await call('command',{action,key,pause:element('pause').value,context:{...context(),position,focused}})
+      const result=await retryMissingReceiver(
+        ()=>call('command',{action,key,pause:element('pause').value,context:{...context(),position,focused}}),stillCurrent)
       if(previous===editor && result?.revision)await applyCapture(result)
     }
   }catch(error){report(error)}
@@ -855,8 +932,8 @@ async function command(action){
 }
 chrome.runtime.onMessage.addListener(message=>{
   if(message?.type==='captureMediaChanged'){
-    if(authorized && Number.isInteger(message.tabId) && (!floating || message.tabId===hostTab)){
-      scheduleMediaCheck(100,true)
+    if(authorized && Number.isInteger(message.tabId) && (floating ? message.tabId===hostTab : tabId==null || message.tabId===tabId)){
+      if(!loadingVideo && !(offline && connectionReason==='waiting' && mediaTimer!=null))scheduleMediaCheck(100)
     }
     return
   }
@@ -930,15 +1007,18 @@ async function pasteImage(file,view) {
     canvas.height=Math.max(1,Math.round(bitmap.height*scale))
     canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
   }finally{bitmap.close()}
-  if(view!==editor||video?.key!==key||view.state.doc!==initialDoc)throw Error('插入位置已变化，请重新粘贴。')
+  if(!canConvert(view)||video?.key!==key||view.state.doc!==initialDoc)throw Error('插入位置已变化，请重新粘贴。')
   await flush()
+  if(!canConvert(view)||view.state.doc!==initialDoc)throw Error('插入位置已变化，请重新粘贴。')
   await call('pasteImage',{key,position,image:canvas.toDataURL('image/webp',0.92),revision:draft?.revision ?? 0})
 }
 
 async function exportDraft(key,formal=false){
   const stored=await getDraft(key)
   if(!stored)throw Error('还没有可导出的草稿。')
-  const contents=await makeExport(stored,await imagesFor(key),formal)
+  const images=await imagesFor(key)
+  if(!await confirmSourceIssues(sourceIssues(stored.text,new Set(images.map(image=>image.id)))))return
+  const contents=await makeExport(stored,images,formal)
   const url=URL.createObjectURL(new Blob([contents],{type:'application/zip'}))
   const link=document.createElement('a')
   link.href=url
@@ -950,19 +1030,22 @@ let indexRefresh=0, searchTimer
 async function refreshIndex(){
   const request=++indexRefresh
   const filter=element('search').value.toLowerCase()
-  const drafts=(await listDrafts()).filter(item=>(item.title+'\n'+item.text).toLowerCase().includes(filter)).sort((a,b)=>b.updated-a.updated)
+  const drafts=(await listDrafts())
+    .map(item=>({item,title:draftTitle(item)}))
+    .filter(({item,title})=>(title+'\n'+item.text).toLowerCase().includes(filter))
+    .sort((a,b)=>b.item.updated-a.item.updated)
   if(request!==indexRefresh)return
   const rows=document.createDocumentFragment()
-  const counts=await Promise.all(drafts.map(async item=>{
+  const counts=await Promise.all(drafts.map(async ({item})=>{
     const references=new Set([...item.text.matchAll(/!\[\[([a-f\d-]+\.webp)\]\]/gi)].map(match=>match[1]))
     if(!references.size)return 0
     return (await call('imageKeysFor',{key:item.key})).filter(id=>references.has(id)).length
   }))
   if(request!==indexRefresh)return
-  for(const [index,item] of drafts.entries()){
+  for(const [index,{item,title}] of drafts.entries()){
     const row=document.createElement('li')
     const count=counts[index]
-    row.append(item.title+' · '+new URL(item.url).hostname+' · '+count+' 张图 · '+new Date(item.updated).toLocaleString(),document.createElement('br'))
+    row.append(title+' · '+new URL(item.url).hostname+' · '+count+' 张图 · '+new Date(item.updated).toLocaleString(),document.createElement('br'))
     const itemButton=(title,action)=>{
       const button=document.createElement('button')
       button.textContent=title
@@ -997,6 +1080,7 @@ function toggleIndex(visible){
   enteringPosition=null
   updateToolbar()
   if(visible){
+    scheduleMediaCheck(null)
     element('search').focus()
     void refreshIndex().catch(report)
   }else{
@@ -1017,7 +1101,43 @@ element('index').onclick=()=>void (async()=>{
     toggleIndex(element('library').hidden)
   }finally{togglingIndex=false}
 })().catch(report)
+function imageCleanupSize(bytes){
+  if(bytes<1024)return bytes+' B'
+  const megabytes=bytes>=1024*1024
+  return (bytes/(megabytes ? 1024*1024 : 1024)).toFixed(1)+(megabytes ? ' MB' : ' KB')
+}
+
+element('clean-images').onclick=()=>void (async()=>{
+  const button=element('clean-images')
+  if(button.disabled || element('library').hidden)return
+  button.disabled=true
+  try{
+    status('正在检查未引用图片…')
+    const preview=await call('previewImageCleanup')
+    if(element('library').hidden){status('');return}
+    const dialog=element('image-cleanup')
+    element('image-cleanup-summary').textContent=preview.count
+      ? '可清理 '+preview.count+' 张图片，共 '+imageCleanupSize(preview.bytes)+'。'
+      : '可清理 0 张图片，共 0 B。'
+    element('confirm-image-cleanup').hidden=!preview.token
+    dialog.returnValue=''
+    status('')
+    dialog.showModal()
+    await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+    if(dialog.returnValue!=='clean' || !preview.token)return
+    const result=await call('cleanUnusedImages',{token:preview.token})
+    status('已清理 '+result.count+' 张图片，共 '+imageCleanupSize(result.bytes)+'。')
+  }finally{
+    button.disabled=false
+    if(!button.hidden)button.focus()
+  }
+})().catch(report)
 element('open-video').onclick=()=>void startReplay()
+element('reconnect').onclick=()=>{
+  reconnectAttempt=0
+  setOffline(true)
+  scheduleMediaCheck(0)
+}
 element('follow-video').onclick=()=>void (async()=>{
   if(switching||transferring||capturing||editor?.composing)return
   await flush()
@@ -1037,6 +1157,86 @@ for(const [id,action] of [['timestamp','insertTimestamp'],['shot','captureScreen
   element(id).onmousedown=event=>{if(editor?.hasFocus)event.preventDefault()}
   element(id).onclick=()=>{if(!enteringPosition)enteringPosition=context();void command(action)}
 }
+async function confirmSourceIssues(issues){
+  if(!issues.length)return true
+  const dialog=element('source-warning')
+  if(dialog.open)return false
+  const lines=issues.slice(0,5).map(issue=>'第 '+issue.line+' 行 '+issue.label)
+  if(issues.length>5)lines.push('另有 '+(issues.length-5)+' 处')
+  element('source-warning-lines').replaceChildren(...lines.map(line=>{
+    const item=document.createElement('li')
+    item.textContent=line
+    return item
+  }))
+  dialog.returnValue=''
+  dialog.showModal()
+  await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+  return dialog.returnValue==='continue'
+}
+
+async function toggleSourceMode(){
+  const view=editor
+  if(!view || sourceTogglePending || capturing || transferring || !element('library').hidden)return
+  if(view.composing){status('请先完成当前中文输入。');return}
+  const doc=view.state.doc
+  const key=video.key
+  const entering=!sourceMode
+  sourceTogglePending=true
+  try{
+    const ids=await call('imageKeysFor',{key})
+    const stillCurrent=()=>view===editor && view.state.doc===doc && !transferring &&
+      !capturing && !view.composing && element('library').hidden
+    if(!stillCurrent())return
+    const issues=sourceIssues(doc.toString(),new Set(ids))
+    if(!entering){
+      const previous=[...sourceBaseline]
+      const added=issues.filter(issue=>{
+        const index=previous.indexOf(issue.signature)
+        if(index<0)return true
+        previous.splice(index,1)
+        return false
+      })
+      if(!await confirmSourceIssues(added)){if(view===editor)view.focus();return}
+      if(!stillCurrent())return
+    }
+    const scroll=view.scrollSnapshot()
+    if(entering){
+      sourceFolds=[]
+      foldedRanges(view.state).between(0,doc.length,(from,to)=>sourceFolds.push({from,to}))
+      sourceBaseline=issues.map(issue=>issue.signature)
+      visibleImages=new Set()
+    }
+    sourceMode=entering
+    view.dispatch({effects:[noteMode.reconfigure(entering ? sourceExtensions : noteExtensions),scroll]})
+    if(!entering){
+      const effects=[]
+      for(const {from} of sourceFolds){
+        const row=doc.lineAt(from)
+        if(row.to!==from || !/^\s*- /.test(row.text))continue
+        const end=subtreeEnd(doc,row)
+        if(end.to>from && !(view.state.selection.main.head>from && view.state.selection.main.head<=end.to)){
+          effects.push(foldCode.of({from,to:end.to}))
+        }
+      }
+      if(effects.length)view.dispatch({effects})
+      sourceFolds=[]
+      sourceBaseline=[]
+    }
+    updateToolbar()
+    if(writable && tabId!=null){
+      const current=context()
+      publishedContext=current
+      void call('context',{context:current}).catch(error=>{
+        publishedContext=null
+        report(error)
+      })
+    }
+    view.focus()
+  }finally{sourceTogglePending=false}
+}
+
+element('source-mode').onmousedown=event=>{if(editor?.hasFocus)event.preventDefault()}
+element('source-mode').onclick=()=>void toggleSourceMode().catch(report)
 element('fold').onclick=()=>toggleFold()
 element('fold-all').onclick=()=>{if(editor)foldAll(editor)}
 element('convert-time').onmousedown=event=>event.preventDefault()
@@ -1055,16 +1255,20 @@ element('switch-view').title=floating?'切回侧栏':'切为浮窗'
 element('switch-view').setAttribute('aria-label',element('switch-view').title)
 document.body.classList.toggle('floating',floating)
 updateToolbar()
-element('more').addEventListener('click',event=>{
+const moreMenu=element('more')
+document.addEventListener('pointerdown',event=>{
+  if(moreMenu.open && !event.composedPath().includes(moreMenu))moreMenu.open=false
+},{capture:true,passive:true})
+moreMenu.addEventListener('click',event=>{
   if(event.target.closest('button')){
-    if(element('more').contains(document.activeElement))element('more').querySelector('summary').focus()
-    element('more').open=false
+    if(moreMenu.contains(document.activeElement))moreMenu.querySelector('summary').focus()
+    moreMenu.open=false
   }
 })
 document.addEventListener('keydown',event=>{
-  if(event.key==='Escape' && element('more').open){
-    element('more').open=false
-    element('more').querySelector('summary').focus()
+  if(event.key==='Escape' && moreMenu.open){
+    moreMenu.open=false
+    moreMenu.querySelector('summary').focus()
   }
 })
 element('switch-view').onmousedown=event=>event.preventDefault()
@@ -1098,25 +1302,32 @@ element('takeover').onclick=()=>void (async()=>{
 element('disarm').onclick=()=>void call('disarm').then(()=>status('已结束本次 KM 采集')).catch(report)
 element('arm').onclick=()=>void call('arm',{key:video?.key}).then(()=>status('已恢复本次 KM 采集')).catch(report)
 let mediaTimer, mediaCheckGeneration=0
+function panelVisible(){
+  return !document.hidden && !floatingCollapsed && element('library').hidden
+}
 function idleProbeDelay(){
   if(replayRequest && pinned)return 1200
-  if(!authorized || (editor && !writable))return null
-  return document.hidden || floatingCollapsed || !element('library').hidden ? 30000 : 6500
+  if(!authorized || loadingVideo || !panelVisible() || (editor && !writable))return null
+  if(!editor)return null
+  if(!offline)return 30000
+  return connectionReason==='waiting' ? reconnectDelays[reconnectAttempt] : null
 }
 
-function scheduleMediaCheck(delay=idleProbeDelay(),wakeForEvent=false){
+function scheduleMediaCheck(delay=idleProbeDelay()){
   clearTimeout(mediaTimer)
+  mediaTimer=undefined
   const generation=++mediaCheckGeneration
-  if(delay==null)return
+  if(delay==null || !authorized || !panelVisible())return
+  const retry=offline && connectionReason==='waiting' && delay===reconnectDelays[reconnectAttempt]
   mediaTimer=setTimeout(async()=>{
+    mediaTimer=undefined
+    if(!panelVisible())return
+    if(retry)reconnectAttempt++
     try{
       if(replayRequest&&pinned)await checkReplay()
-      else if(document.hidden||floatingCollapsed||!element('library').hidden){
-        // Keep the editor on the current draft while its interface is hidden.
-      }else if(pinned)await checkPinned()
-      else if(wakeForEvent||!editor||writable)await bind()
+      else await bind()
     }catch(error){report(error)}
-    finally{if(generation===mediaCheckGeneration)scheduleMediaCheck()}
+    finally{if(generation===mediaCheckGeneration && mediaTimer==null)scheduleMediaCheck()}
   },delay)
 }
 
@@ -1129,11 +1340,28 @@ setInterval(()=>void renewEditLease().catch(report),4000)
 chrome.tabs.onActivated.addListener(()=>{
   if(floating)return
   navigation++
-  if(!pinned)void bind().catch(report)
-  else if(!replayRequest)void checkPinned().catch(report)
+  loadingVideo=false
+  reconnectAttempt=0
+  scheduleMediaCheck(0)
 })
 chrome.tabs.onUpdated.addListener((id,change)=>{
-  if(id===(floating?hostTab:tabId) && (change.url || change.status==='complete'))scheduleMediaCheck(100)
+  if(id!==(floating?hostTab:tabId))return
+  if(change.status==='loading' || change.url){
+    navigation++
+    reconnectAttempt=0
+    if(editor)setOffline(true)
+    if(change.status==='loading'){loadingVideo=true;scheduleMediaCheck(null);return}
+  }
+  if(change.status==='complete')loadingVideo=false
+  if(!loadingVideo && (change.url || change.status==='complete'))scheduleMediaCheck(100)
+})
+chrome.tabs.onRemoved?.addListener(id=>{
+  if(id!==tabId)return
+  navigation++
+  loadingVideo=false
+  reconnectAttempt=0
+  scheduleMediaCheck(null)
+  if(editor)setOffline(true,'unavailable')
 })
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){

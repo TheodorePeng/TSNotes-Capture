@@ -1,5 +1,42 @@
 import { figureAt,isFigureMarker } from './figure.js'
 
+export const indentation = line => line.text.match(/^\s*/)[0].length
+
+export function bulletFor(doc,number) {
+  for(let n=number;n>0;n--){
+    const line=doc.line(n)
+    if(isFigureMarker(line.text)){
+      const figure=figureAt(doc,line.from)
+      if(figure){
+        n=figure.start
+        continue
+      }
+    }
+    if(/^\s*- /.test(line.text))return line
+  }
+  return null
+}
+
+// An active image is part of the item even in drafts with legacy indentation.
+export function subtreeEnd(doc,bullet,activeFigure) {
+  const indent=indentation(bullet)
+  let last=activeFigure ? doc.line(activeFigure.end) : bullet
+  for(let n=last.number+1;n<=doc.lines;n++){
+    const line=doc.line(n)
+    if(/^\s*<!-- live-image-figure:v1/.test(line.text)){
+      const figure=figureAt(doc,line.from)
+      if(figure){
+        n=figure.end
+        last=doc.line(n)
+        continue
+      }
+    }
+    if(line.text.trim() && indentation(line)<=indent)break
+    if(line.text.trim())last=line
+  }
+  return last
+}
+
 export function outline(doc) {
   const rows = []
   const stack = []

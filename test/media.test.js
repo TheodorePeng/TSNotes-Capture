@@ -78,3 +78,14 @@ test('Bilibili controls the clear main video when the preview is also visible',a
   assert.equal(video.currentTime,10)
   assert.equal(preview.currentTime,52.25)
 })
+
+test('Baidu ignores tracking changes and can return to the previous file before a switch completes',async()=>{
+  const {send,location}=fixture()
+  await send({action:'probe'})
+  location.href='https://pan.baidu.com/pfile/video?path=%2FB.mp4'
+  assert.equal((await send({action:'probe'})).code,'target_changed')
+  location.href='https://pan.baidu.com/pfile/video?path=%2FA.mp4&from=tracking'
+  const {data}=await send({action:'probe',identityOnly:true})
+  assert.equal(data.identity.key,'baidupan:path:/A.mp4')
+  assert.equal('ms' in data,false)
+})

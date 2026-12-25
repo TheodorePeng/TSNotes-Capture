@@ -60,6 +60,13 @@ test('KM gate, capture, persistence, duplicate protection and scoped cleanup',as
   windowFocused=true
   assert.equal((await send(status,page)).code,'ready')
   assert.equal((await send({...status,expectedUrl:'https://example.org'},page)).code,'target_changed')
+  // Source mode shares the same draft lease and pauses external writes.
+  await send({type:'claimDraft',tabId:7,key:identity.key},panel)
+  const context={key:identity.key,revision:0,dirty:false,sourceMode:true}
+  await send({type:'context',tabId:7,context},panel)
+  assert.equal((await send({...status,action:'insertTimestamp',id:'source-blocked'},page)).code,'draft_busy')
+  assert.equal(await getDraft(identity.key),undefined)
+  await send({type:'context',tabId:7,context:{...context,sourceMode:false}},panel)
   const request={...status,action:'captureScreenshot',id:'shot-1'}
   assert.equal((await send(request,page)).code,'saved')
   const count=mediaCalls
@@ -134,4 +141,65 @@ test('toolbar activation notifies the panel after media injection completes',asy
   }finally{
     chrome.scripting.executeScript=old
   }
+})
+
+test('recovery injects once when the page listener disappeared and reports lost access',async()=>{
+  const oldSend=chrome.tabs.sendMessage
+  const oldInject=chrome.scripting.executeScript
+  let connected=false
+  let injections=0
+  chrome.tabs.sendMessage=async(...args)=>{
+    if(!connected)throw Error('Could not establish connection. Receiving end does not exist.')
+    return oldSend(...args)
+  }
+  chrome.scripting.executeScript=async()=>{injections++;connected=true}
+  try{
+    const probe={type:'probe',tabId:7}
+    assert.equal((await send(probe,panel)).code,'receiver_missing')
+    const recover={...probe,recover:true}
+    const results=await Promise.all([send(recover,panel),send(recover,panel)])
+    assert.ok(results.every(result=>result.data.identity.key===identity.key))
+    assert.equal(injections,1)
+    connected=false
+    chrome.scripting.executeScript=async()=>{throw Error('Cannot access contents of the page')}
+    assert.equal((await send(recover,panel)).code,'access_required')
+  }finally{
+    chrome.tabs.sendMessage=oldSend
+    chrome.scripting.executeScript=oldInject
+  }
+})
+
+test('image cleanup confirms only previewed files and protects references and undo history',async()=>{
+  const image=async (key,id,text='- 草稿')=>{
+    const current=await getDraft(key)
+    const revision=current?.revision ?? 0
+    const blob=new Blob([new Uint8Array(8)],{type:'image/webp'})
+    await saveDraft({key,text,revision:revision+1},revision,{id,key,blob})
+  }
+  const callCleanup=(type,token,sender=panel)=>send({type,token},sender)
+  await image('cleanup-retained','aa11.webp','- ![[aa11.webp]]')
+  await image('cleanup-undo','aa12.webp')
+  await send({type:'claimDraft',tabId:7,key:'cleanup-undo'},panel)
+  await send({type:'releaseDraft',tabId:7,key:'cleanup-undo'},panel)
+  await image('cleanup-free','aa13.webp')
+  await image('cleanup-referenced-late','aa14.webp')
+  await image('cleanup-opened-late','aa15.webp')
+  const {data:preview}=await callCleanup('previewImageCleanup')
+  assert.ok(preview.token)
+  assert.ok(preview.count>=3)
+  assert.ok(preview.bytes>=24)
+  assert.equal((await imagesFor('cleanup-free')).length,1)
+  assert.equal((await callCleanup('cleanUnusedImages',preview.token,{...panel,documentId:'other-panel'})).code,'command_failed')
+  await saveDraft({key:'cleanup-referenced-late',revision:2,text:'- ![[aa14.webp]]'},1)
+  await send({type:'claimDraft',tabId:7,key:'cleanup-opened-late'},panel)
+  await image('cleanup-added-late','aa16.webp')
+  const {data:result}=await callCleanup('cleanUnusedImages',preview.token)
+  assert.ok(result.count>=1)
+  assert.ok(result.bytes>=8)
+  assert.equal((await imagesFor('cleanup-free')).length,0)
+  assert.equal((await getDraft('cleanup-free')).text,'- 草稿')
+  for(const key of ['retained','undo','referenced-late','opened-late','added-late']){
+    assert.equal((await imagesFor('cleanup-'+key)).length,1)
+  }
+  assert.equal((await callCleanup('cleanUnusedImages',preview.token)).code,'command_failed')
 })
