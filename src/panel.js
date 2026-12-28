@@ -1,3 +1,4 @@
+import { mountNoteNavigation } from './note-navigation.js'
 import { Compartment,EditorState,Prec,StateEffect,Transaction } from '@codemirror/state'
 import { EditorView,keymap,Decoration,WidgetType,ViewPlugin } from '@codemirror/view'
 import { defaultKeymap,history,historyField,historyKeymap } from '@codemirror/commands'
@@ -57,6 +58,7 @@ let lastPosition=null
 let internal=false
 let enteringPosition=null
 let editConflict=false
+let unmountNoteNavigation
 let inheritedScroll
 let floatingCollapsed=false
 let pinned=false, replayRequest, readyRequest, replaying=false, handoffTab
@@ -401,7 +403,7 @@ async function selectDraft(item){
     pinned=true
     setOffline(true)
     setWritable(claim.writable)
-    if(video?.key!==item.key)await show(item,await getDraft(item.key),undefined,false,claim.state ?? editorSnapshots.get(item.key))
+    if(video?.key!==item.key)await show(item,await getDraft(item.key),undefined,false,claim.state ?? editorSnapshots.get(item.key),!!claim.state)
     toggleIndex(false)
     status(claim.writable?'已打开草稿':'草稿正在另一窗口编辑')
   }finally{switching=false}
@@ -647,8 +649,10 @@ function toggleFold(position){
   }
 }
 
-async function show(identity,stored,cursor,focus=false,restored){
+async function show(identity,stored,cursor,focus=false,restored,restorePosition=true){
   binding++
+  unmountNoteNavigation?.()
+  unmountNoteNavigation=undefined
   editor?.destroy()
   resetImages()
   editor=null
@@ -773,20 +777,29 @@ async function show(identity,stored,cursor,focus=false,restored){
   if(restored?.revision===(stored?.revision ?? 0) && restored.editor?.doc===doc){
     try{state=EditorState.fromJSON(restored.editor,{extensions},stateFields)}catch{}
   }
-  state ??= EditorState.create({doc,selection:{anchor:Math.min(cursor ?? doc.length,doc.length)},extensions})
-  const canRestore=restored?.editor?.doc===doc && restored.revision===(stored?.revision ?? 0)
-  const scrollTo=canRestore && Number.isInteger(restored.anchor)
-    ? EditorView.scrollIntoView(restored.anchor,{y:'start',yMargin:Math.min(restored.offset,Math.max(0,element('editor').clientHeight-32))})
+  const keepPosition=!!state && restorePosition
+  const initialPosition=Math.min(cursor ?? doc.length,doc.length)
+  state ??= EditorState.create({doc,selection:{anchor:initialPosition},extensions})
+  if(!keepPosition && (state.selection.main.head!==initialPosition || !state.selection.main.empty)){
+    state=state.update({selection:{anchor:initialPosition}}).state
+  }
+  const anchor=keepPosition && Number.isInteger(restored.anchor)
+    ? {anchor:restored.anchor,offset:restored.offset}
     : undefined
+  const scrollTo=anchor
+    ? EditorView.scrollIntoView(anchor.anchor,{y:'start',yMargin:Math.min(anchor.offset,Math.max(0,element('editor').clientHeight-32))})
+    : EditorView.scrollIntoView(state.selection.main.head,{y:'end'})
   editor=new EditorView({parent:element('editor'),state,scrollTo})
+  lastPosition=state.selection.main.head
   updateToolbar()
-  inheritedScroll=scrollTo ? {anchor:restored.anchor,offset:restored.offset} : undefined
+  inheritedScroll=anchor
+  unmountNoteNavigation=mountNoteNavigation(editor,element('note-jump'),!keepPosition && cursor==null)
   // A second handoff can happen before the first layout has measured every line.
   const clearScrollAnchor=()=>{inheritedScroll=undefined}
   for(const type of ['wheel','touchmove','pointerdown']){
     editor.scrollDOM.addEventListener(type,clearScrollAnchor,{passive:true})
   }
-  if(focus || (canRestore && restored.focused))editor.focus()
+  if(focus || (keepPosition && restored.focused) || (!keepPosition && writable && element('library').hidden))editor.focus()
 }
 
 let switching=false, pendingBind=false
@@ -860,11 +873,12 @@ async function bind(force=false, duringCapture=false){
       await call('clearContext')
       await call('releaseDraft',{key:video.key})
     }
+    const currentPosition=editor && video?.key===identity.key ? snapshotEditor() : undefined
     tabId=active.id
     const claim=await call('claimDraft',{key:identity.key})
     setOffline(false)
     setWritable(claim.writable)
-    await show(identity,await getDraft(identity.key),undefined,false,claim.state ?? editorSnapshots.get(identity.key))
+    await show(identity,await getDraft(identity.key),undefined,false,claim.state ?? currentPosition ?? editorSnapshots.get(identity.key),!!(claim.state ?? currentPosition))
     if(writable){
       await call('arm',{automatic:true,key:identity.key})
       publishContext()
@@ -1395,6 +1409,7 @@ if(floating){
   void bind().catch(report)
 }
 window.addEventListener('pagehide',()=>{
+  unmountNoteNavigation?.()
   resetImages()
   clearTimeout(mediaTimer)
   mediaCheckGeneration++

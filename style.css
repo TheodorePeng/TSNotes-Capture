@@ -144,3 +144,15 @@ footer.quiet{position:absolute;bottom:4px;right:4px;border:0;pointer-events:none
 .draft-index-open .tools>button[data-write],
 .draft-index-open #source-mode{display:none}
 .draft-index-open #index{margin-inline-start:auto}
+
+#capture{position:relative}
+#note-jump{
+  position:absolute;right:12px;bottom:28px;z-index:2;width:30px;height:30px;
+  border:1px solid var(--rule);border-radius:50%;
+  background:Canvas;color:var(--accent);box-shadow:0 1px 4px #0002;
+  opacity:0;transition:opacity .16s ease
+}
+#note-jump.visible,#note-jump:hover,#note-jump:focus-visible{opacity:1}
+#note-jump:hover{background:var(--wash)}
+#note-jump[data-direction="up"] svg{transform:rotate(180deg)}
+@media(prefers-reduced-motion:reduce){#note-jump{transition:none}}
