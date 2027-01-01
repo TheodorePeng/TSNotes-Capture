@@ -1,14 +1,24 @@
 {
   "manifest_version": 3,
   "name": "TSNotes Capture",
-  "version": "0.2.0",
+  "version": "0.3.5",
   "minimum_chrome_version": "116",
-  "description": "在视频旁记录时间戳、截图和本地草稿。",
+  "description": "在视频旁记录时间戳和截图，并将草稿保存到共享资料库。",
   "permissions": [
     "activeTab",
+    "alarms",
     "scripting",
     "sidePanel",
-    "storage"
+    "storage",
+    "nativeMessaging"
+  ],
+  "optional_host_permissions": [
+    "https://pan.baidu.com/*",
+    "https://yun.baidu.com/*",
+    "https://www.youtube.com/*",
+    "https://m.youtube.com/*",
+    "https://www.bilibili.com/*",
+    "https://m.bilibili.com/*"
   ],
   "background": {
     "service_worker": "worker.js"

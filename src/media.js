@@ -119,7 +119,7 @@ if (!globalThis.tsnotesCaptureInstalled) {
   },true)
   window.addEventListener('popstate',announceMediaChange)
   window.addEventListener('hashchange',announceMediaChange)
-  window.addEventListener(commandEvent,event=>{
+  if(typeof TSNOTES_SHARED_LIBRARY==='undefined' || !TSNOTES_SHARED_LIBRARY)window.addEventListener(commandEvent,event=>{
     const request=externalRequest(event.detail,location.href)
     if(!request)return
     function reply(ok,code){

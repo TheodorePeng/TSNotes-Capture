@@ -14,6 +14,10 @@
   <symbol id="icon-more" viewBox="0 0 24 24"><path d="M5 12h.01m6.99 0h.01m6.99 0h.01" stroke-width="3"/></symbol>
   <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+  <symbol id="icon-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2m-3.5 9v3"/></symbol>
+  <symbol id="icon-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 2-2 2a4 4 0 0 0 6 6l3-3m1-3 2-2a4 4 0 0 0-6-6L9 8"/></symbol>
+  <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3Zm0 6v5m0 3v.1"/></symbol>
 </svg>
 <header class="tools" aria-label="笔记操作">
   <button id="timestamp" class="icon-button" type="button" title="插入时间戳" aria-label="插入时间戳" data-write><svg aria-hidden="true"><use href="#icon-clock"/></svg></button>
@@ -22,6 +26,19 @@
   <button id="convert-time" class="icon-button" type="button" title="转换整篇笔记的时间戳" aria-label="转换整篇笔记的时间戳" data-write disabled><svg aria-hidden="true"><use href="#icon-convert"/></svg></button>
   <button id="switch-view" class="icon-button" type="button" data-write><svg aria-hidden="true"><use href="#icon-switch"/></svg></button>
   <button id="close-floating" class="icon-button" type="button" title="关闭浮窗" aria-label="关闭浮窗" hidden><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+  <button id="video-state" class="icon-button" type="button" hidden><svg aria-hidden="true"><use href="#icon-link"/></svg></button>
+  <details id="library-menu" class="menu" hidden>
+    <summary id="library-lock" class="icon-button"><svg aria-hidden="true"><use href="#icon-lock"/></svg></summary>
+    <div class="menu-content menu-group">
+      <span id="shared-library-state" role="status"></span>
+      <button id="choose-library" type="button" hidden>设置共享资料库</button>
+      <button id="retry-library" type="button" hidden>在此编辑</button>
+      <button id="release-library" type="button" hidden>保存并释放编辑权</button>
+      <button id="km-settings" type="button" hidden>KM 采集设置</button>
+      <button id="library-settings" type="button" hidden>共享资料库设置</button>
+    </div>
+  </details>
+  <input id="search" type="search" aria-label="搜索历史笔记" placeholder="搜索历史笔记" hidden>
   <button id="source-mode" class="icon-button" type="button" title="查看源码" aria-label="查看源码" aria-pressed="false"><svg aria-hidden="true"><use href="#icon-source"/></svg></button>
   <button id="index" class="icon-button" type="button" title="草稿索引" aria-label="草稿索引" aria-controls="library" aria-expanded="false"><svg aria-hidden="true"><use href="#icon-drafts"/></svg></button>
   <button id="clean-images" class="icon-button" type="button" title="清理未引用图片" aria-label="清理未引用图片" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#icon-trash"/></svg></button>
@@ -36,6 +53,7 @@
         <button id="takeover" type="button" hidden>在此编辑</button>
       </div>
       <div class="menu-group">
+        <button id="follow-video" type="button" hidden>切换到当前视频</button>
         <button id="export" type="button">导出 ZIP</button>
         <button id="export-tsnotes" type="button">导出 TSNotes 格式</button>
       </div>
@@ -48,15 +66,40 @@
   </details>
 </header>
 <main>
+<div id="save-warning" role="alert" hidden>
+  <span>有修改尚未保存。请保留此窗口。</span>
+  <button id="retry-library-save" type="button">重试保存</button>
+</div>
 <section id="capture">
-<div id="video-mismatch" hidden><span id="connection-message" role="status"></span><button id="reconnect" type="button" hidden>重新连接</button><button id="open-video" type="button">打开对应视频</button><button id="follow-video" type="button">切换到当前视频</button></div>
+<div id="video-mismatch" hidden><span id="connection-message" role="status"></span><button id="reconnect" type="button" hidden>重新连接</button><button id="open-video" type="button">打开对应视频</button><button id="authorize-video" type="button" hidden>授权此网站</button><button id="retry-video" type="button" hidden>重试</button></div>
 <div id="editor" aria-label="笔记"></div>
 <button id="note-jump" type="button" class="icon-button" aria-label="跳到笔记末尾" hidden>
   <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/></svg>
 </button>
 </section>
-<section id="library" hidden><label>搜索草稿 <input type="search" id="search"></label><ul id="drafts"></ul></section>
+<section id="library" hidden><ul id="drafts"></ul></section>
 </main>
+<dialog id="km-settings-dialog" aria-labelledby="km-settings-title">
+  <form method="dialog">
+    <strong id="km-settings-title">KM 采集设置</strong>
+    <p>已授权的视频网站默认启用 KM，可逐站停用。</p>
+    <ul id="km-sites"></ul>
+    <p id="km-feedback" role="status"></p>
+    <button autofocus>关闭</button>
+  </form>
+</dialog>
+<dialog id="library-config" aria-labelledby="library-config-title">
+  <form id="library-config-form">
+    <strong id="library-config-title">设置共享资料库</strong>
+    <p>选择一个空文件夹或现有资料库。共用笔记的浏览器请选择同一文件夹。</p>
+    <label for="library-path">本地文件夹路径</label>
+    <input id="library-path" type="text" required autocomplete="off" spellcheck="false">
+    <button id="browse-library" type="button">选择文件夹…</button>
+    <p id="library-config-error" role="alert"></p>
+    <button id="cancel-library-config" type="button">取消</button>
+    <button id="confirm-library-config" type="submit">打开资料库</button>
+  </form>
+</dialog>
 <dialog id="source-warning" aria-labelledby="source-warning-title">
   <form method="dialog">
     <strong id="source-warning-title">请检查 Markdown 标记</strong>

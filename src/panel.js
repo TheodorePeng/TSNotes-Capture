@@ -1,3 +1,4 @@
+import { kmSiteStates } from './km.js'
 import { mountNoteNavigation } from './note-navigation.js'
 import { Compartment,EditorState,Prec,StateEffect,Transaction } from '@codemirror/state'
 import { EditorView,keymap,Decoration,WidgetType,ViewPlugin } from '@codemirror/view'
@@ -13,6 +14,38 @@ import { sourceIssues } from './source-mode.js'
 import { draftTitle, timestamp } from './domain.js'
 
 const floating=window.parent!==window
+const sharedLibrary = typeof TSNOTES_SHARED_LIBRARY !== 'undefined' && TSNOTES_SHARED_LIBRARY
+let libraryConfig=null, editorPort, editorConnection
+function connectEditor(){
+  if(!sharedLibrary || editorConnection)return editorConnection
+  const port=chrome.runtime.connect({name:'tsnotes-editor'})
+  editorPort=port
+  const pending=new Promise((resolve,reject)=>{
+    port.onMessage.addListener(message=>{
+      if(message?.ready)resolve()
+      if(message?.type==='kmCapture'){
+        const finish=(code,detail)=>port===editorPort && port.postMessage({
+          type:'kmResult',requestId:message.requestId,code,message:detail
+        })
+        void command(message.action,message.target).then(
+          ()=>finish('saved',message.action==='captureScreenshot'?'截图已保存。':'时间戳已保存。'),
+          error=>finish(['library_disconnected','unknown'].includes(error.code)?'unknown':error.code ?? 'command_failed',
+            ['library_disconnected','unknown'].includes(error.code)?'保存结果待确认，请查看当前笔记。':error.message)
+        ).catch(()=>{})
+      }
+    })
+    port.onDisconnect.addListener(()=>{
+      if(editorPort===port){
+        editorPort=undefined
+        editorConnection=undefined
+      }
+      reject(Error('编辑窗口已断开，请重新打开侧栏。'))
+    })
+    port.postMessage({clientId})
+  })
+  editorConnection=pending
+  return pending
+}
 const clientId=crypto.randomUUID()
 let authorized=!floating
 let hostTab
@@ -43,6 +76,8 @@ const status=message=>{
   notice.classList.toggle('quiet',!message || ['已保存','保存中','已恢复草稿','可开始记录'].includes(message))
   if(['已保存','已恢复草稿','可开始记录'].includes(message)){
     statusTimer=setTimeout(()=>{notice.textContent=''},1200)
+  }else if(message && message!=='保存中'){
+    statusTimer=setTimeout(()=>{notice.textContent=''},6500)
   }
 }
 let tabId, video, draft, editor, binding=0, offline=false, timer, navigation=0
@@ -62,10 +97,12 @@ let unmountNoteNavigation
 let inheritedScroll
 let floatingCollapsed=false
 let pinned=false, replayRequest, readyRequest, replaying=false, handoffTab
+let replayWindow, replayTime, replayOrigin
 const editorSnapshots=new Map()
 
 async function call(type,parameters={}) {
-  const response=await chrome.runtime.sendMessage({type,tabId,clientId,...parameters})
+  if(sharedLibrary && type==='claimDraft')await connectEditor()
+  const response=await chrome.runtime.sendMessage({type,tabId,clientId,libraryId:libraryConfig?.id,libraryPath:libraryConfig?.path,...parameters})
   if (!response || response.error) throw Object.assign(Error(response?.error || '当前标签页尚未激活。请点击该页工具栏的扩展图标。'),{code:response?.code})
   return response.data
 }
@@ -139,6 +176,7 @@ function trimImages(){
 }
 
 function rememberEditor(key){
+  if(sharedLibrary)return
   editorSnapshots.delete(key)
   editorSnapshots.set(key,snapshotEditor())
   let bytes=0
@@ -160,18 +198,42 @@ function setWritable(value) {
   element('takeover').hidden=value
   updateToolbar()
 }
+function updateLibraryBar(message){
+  if(!sharedLibrary)return
+  element('library-menu').hidden=false
+  element('save-warning').hidden=!editConflict
+  const lock=element('library-lock')
+  lock.dataset.state=editConflict?'error':writable?'ready':'locked'
+  lock.querySelector('use').setAttribute('href',writable&&!editConflict?'#icon-unlock':'#icon-lock')
+  element('choose-library').hidden=!!libraryConfig || floating
+  element('retry-library').hidden=!libraryConfig || !video || writable || !!editConflict
+  element('retry-library-save').hidden=!libraryConfig || !editConflict || !editor
+  element('release-library').hidden=!writable || !video
+  element('shared-library-state').textContent=message ?? (!libraryConfig
+    ? '设置共享资料库后即可记录。'
+    : editConflict ? '有修改未确认保存。请保留窗口并重试。'
+    : writable ? '共享资料库 · 可编辑'
+    : video ? '共享资料库 · 只读' : '共享资料库已连接')
+  lock.title=element('shared-library-state').textContent
+  lock.setAttribute('aria-label',lock.title)
+}
+
 function updateToolbar(){
+  updateLibraryBar()
   const inLibrary=!element('library').hidden
+  element('video-state').hidden=inLibrary || !video
   document.body.classList.toggle('draft-index-open',inLibrary)
   element('clean-images').hidden=!inLibrary
+  element('clean-images').disabled=sharedLibrary && !writable
   const canEdit=!!editor && writable && !transferring && !inLibrary
   for(const id of ['timestamp','shot','new-shot','new-shot-menu','switch-view']){
     element(id).disabled=!canEdit || offline
   }
   element('convert-time').disabled=!canEdit || editConflict
-  for(const id of ['fold','fold-all','unfold','takeover','export','export-tsnotes']){
+  for(const id of ['fold','fold-all','unfold','export','export-tsnotes']){
     element(id).disabled=inLibrary || !editor
   }
+  element('takeover').disabled=!editor || !!editConflict
   const sourceButton=element('source-mode')
   sourceButton.disabled=inLibrary || !editor || transferring
   sourceButton.title=sourceMode ? '返回笔记' : '查看源码'
@@ -224,7 +286,10 @@ async function switchView(){
     },10000)
   }catch(error){transferring=false;setWritable(writable);report(error)}
 }
-function report(error){status(error.message ?? String(error))}
+function report(error){
+  if(sharedLibrary && error.code==='library_changed')setWritable(false)
+  status(error.message ?? String(error))
+}
 function context(){
   let position=lastPosition
   if (editor && !sourceMode && position!=null) {
@@ -272,24 +337,36 @@ function flush(){
     const revision=draft?.revision ?? 0
     const updated={...activeVideo,text:value,revision:revision+1,updated:Date.now()}
     try { await saveDraft(updated,revision) }
-    catch(error) { editConflict=true; report(error); throw error }
+    catch(error) { editConflict=true; updateLibraryBar(); report(error); throw error }
     draft=updated
     if(version===editVersion){status('已保存');publishContext()}
   })
   return saving
 }
 
-function setOffline(value,reason='waiting'){
+function setOffline(value,reason='waiting',detail){
   connectionReason=value?reason:null
   const messages={
     waiting:'正在重新连接视频…', unavailable:'视频连接已断开',
     access:'请点击浏览器工具栏的 TSNotes Capture 图标，恢复页面访问。',
-    mismatch:'当前标签页播放的是另一部视频。'
+    mismatch:'当前标签页播放的是另一部视频。',
+    permission:'请授权访问此视频网站，或点击目标页工具栏的 TSNotes Capture 图标。',
+    replayError:'连接失败，请重试。'
   }
-  element('connection-message').textContent=value?messages[reason]:''
+  const connection=element('video-state')
+  const label=value?(detail ?? messages[reason]):'已连接对应视频'
+  connection.hidden=!video
+  connection.title=label
+  connection.setAttribute('aria-label',label)
+  connection.dataset.state=value?reason:'ready'
+  connection.querySelector('use').setAttribute('href',
+    !value?'#icon-link':reason==='waiting'?'#icon-clock':'#icon-alert')
+  element('connection-message').textContent=value?label:''
+  element('authorize-video').hidden=reason!=='permission' || !replayOrigin
+  element('retry-video').hidden=reason!=='replayError'
   element('reconnect').hidden=reason!=='unavailable'
   element('follow-video').hidden=reason!=='mismatch'
-  element('open-video').hidden=reason==='waiting'
+  element('open-video').hidden=!['unavailable','mismatch','access'].includes(reason)
 
   offline=value
   updateToolbar()
@@ -300,12 +377,14 @@ function setOffline(value,reason='waiting'){
 async function cancelReplay(){
   const request=replayRequest
   replayRequest=null
-  if(request)await call('cancelReplay',{request})
+  if(request)await call('cancelReplay',{request,windowId:replayWindow})
 }
 
 async function startReplay(ms){
   if(!video || switching || transferring || capturing || editor?.composing)return
   const key=video.key
+  replayTime=ms
+  replayOrigin=null
   const request=crypto.randomUUID()
   replayRequest=request
   const oldTab=tabId
@@ -322,17 +401,19 @@ async function startReplay(ms){
       if(replayRequest===request)replayRequest=null
       return
     }
+    const {id:windowId}=await chrome.windows.getCurrent()
+    if(replayRequest!==request||video?.key!==key)return
+    replayWindow=windowId
     pinned=true
     setOffline(true)
-    status('正在查找对应视频…')
-    await call('beginReplay',{request,key,ms})
+    await call('beginReplay',{request,key,ms,windowId})
     if(replayRequest===request){
       readyRequest=request
       await checkReplay()
       scheduleMediaCheck()
     }
   }catch(error){
-    if(replayRequest===request){replayRequest=null;report(error)}
+    if(replayRequest===request){replayRequest=null;if(editConflict)report(error);else setOffline(true,'replayError',error.message)}
   }
 }
 
@@ -341,10 +422,14 @@ async function checkReplay(){
   const request=replayRequest
   replaying=true
   try{
-    const result=await call('checkReplay',{request})
+    const result=await call('checkReplay',{request,windowId:replayWindow})
     if(request!==replayRequest)return
-    if(result.state==='waiting'){status('等待对应视频就绪…');return}
-    if(result.state==='activate'){status('请点击目标标签页工具栏上的 TSNotes Capture 图标，随后继续跳转。');return}
+    if(result.state==='waiting'){setOffline(true);return}
+    if(result.state==='activate'){
+      replayOrigin=result.origin
+      setOffline(true,'permission',replayOrigin?undefined:'请点击目标视频页工具栏的 TSNotes Capture 图标，再继续跳转。')
+      return
+    }
     replayRequest=null
     if(floating && hostTab!==result.tabId){
       handoffTab=result.tabId
@@ -378,7 +463,7 @@ async function checkReplay(){
     }
     status(result.playing===false?'已定位，请在视频页点击播放。':'已连接对应视频。')
   }catch(error){
-    if(request===replayRequest || !replayRequest){replayRequest=null;report(error)}
+    if(request===replayRequest || !replayRequest){replayRequest=null;setOffline(true,'replayError',error.message)}
   }finally{replaying=false}
 }
 
@@ -386,7 +471,7 @@ async function checkPinned(){
   if(pinned && !replayRequest)await bind()
 }
 
-async function selectDraft(item){
+async function selectDraft(item,{edit=false}={}){
   if(switching||transferring||capturing||editor?.composing)throw Error('请先完成当前编辑再切换草稿。')
   switching=true
   try{
@@ -394,18 +479,24 @@ async function selectDraft(item){
     await cancelReplay()
     await flush()
     if(editConflict)throw Error('请先处理当前草稿的保存冲突。')
-    if(writable&&video?.key&&video.key!==item.key){
+    if(writable&&video?.key&&(!edit || video.key!==item.key)){
       rememberEditor(video.key)
       await call('clearContext')
       await call('releaseDraft',{key:video.key})
+      setWritable(false)
     }
-    const claim=await call('claimDraft',{key:item.key})
+    const wasWritable=writable
+    const activeTab=edit && tabId==null
+      ? (await chrome.tabs.query({active:true,currentWindow:true}))[0]?.id
+      : tabId
+    const claim=edit ? await call('claimDraft',{key:item.key,tabId:activeTab}) : {writable:false}
+    if(claim.writable && tabId==null)tabId=activeTab
     pinned=true
-    setOffline(true)
     setWritable(claim.writable)
-    if(video?.key!==item.key)await show(item,await getDraft(item.key),undefined,false,claim.state ?? editorSnapshots.get(item.key),!!claim.state)
+    if(video?.key!==item.key || (sharedLibrary && !wasWritable) || !edit)await show(item,await getDraft(item.key),undefined,false,claim.state ?? editorSnapshots.get(item.key),!!claim.state)
+    setOffline(true,'waiting')
     toggleIndex(false)
-    status(claim.writable?'已打开草稿':'草稿正在另一窗口编辑')
+    if(edit && !claim.writable)status(claim.busy?'另一浏览器正在编辑共享资料库。':'草稿正在另一窗口编辑')
   }finally{switching=false}
   await checkPinned()
 }
@@ -818,6 +909,7 @@ function showProbeFailure(error){
   }else setOffline(true,'unavailable')
 }
 async function bind(force=false, duringCapture=false){
+  if(sharedLibrary && !libraryConfig)return
   if(force && switching){pendingBind=true;return}
   if(!authorized || switching || transferring || (capturing && !duringCapture) || editConflict || (loadingVideo && !force))return
   switching=true
@@ -838,6 +930,9 @@ async function bind(force=false, duringCapture=false){
       return
     }
     if(observed!==navigation || !identity)return
+    if(pinned && video?.legacyVideoKey===identity.key){
+      identity={...identity,key:video.key,legacyVideoKey:identity.key}
+    }
     if(video && video.key!==identity.key && !force){
       setOffline(true,'mismatch')
       return
@@ -867,13 +962,13 @@ async function bind(force=false, duringCapture=false){
       return
     }
     await flush()
-    if(observed!==navigation||pinned)return
+    if(editConflict || observed!==navigation||pinned)return
     if(writable&&video?.key&&video.key!==identity.key){
       rememberEditor(video.key)
       await call('clearContext')
       await call('releaseDraft',{key:video.key})
     }
-    const currentPosition=editor && video?.key===identity.key ? snapshotEditor() : undefined
+    const currentPosition=editor && video?.key===identity.key && (!sharedLibrary || writable) ? snapshotEditor() : undefined
     tabId=active.id
     const claim=await call('claimDraft',{key:identity.key})
     setOffline(false)
@@ -883,7 +978,7 @@ async function bind(force=false, duringCapture=false){
       await call('arm',{automatic:true,key:identity.key})
       publishContext()
     }
-    status(writable ? (draft?'已恢复草稿':'可开始记录') : '草稿正在另一窗口编辑')
+    status(writable ? (draft?'已恢复草稿':'可开始记录') : claim.busy ? '另一浏览器正在编辑共享资料库。' : '草稿正在另一窗口编辑')
     scheduleMediaCheck()
     if(!floating && claim.state)await call('closeFloat')
   } finally {
@@ -905,11 +1000,17 @@ async function retryMissingReceiver(operation, stillCurrent){
     return operation()
   }
 }
-async function command(action){
-  if(capturing || sourceMode)return
+async function command(action,kmTarget){
+  if(capturing || sourceMode){
+    if(kmTarget)throw Error('请先完成当前采集或退出源码模式。')
+    return
+  }
   capturing=true
   try{
     if(!writable||transferring||!video||replayRequest||switching||editConflict||editor?.composing)throw Error('请先绑定当前视频。')
+    if(kmTarget && (kmTarget.id!==tabId || kmTarget.key!==video.key || !element('library').hidden || offline)){
+      throw Error('当前编辑窗口与前台视频不一致。请先保存并释放编辑权。')
+    }
     const previous=editor
     const key=video.key
     const sourceTab=tabId
@@ -928,7 +1029,7 @@ async function command(action){
     const unchanged=()=>stillCurrent() && !offline
     if(!unchanged())throw Error('编辑位置已变化，请重试。')
     if(caption){
-      const {ms}=await retryMissingReceiver(()=>call('sampleTime',{key}),stillCurrent)
+      const {ms}=await retryMissingReceiver(()=>call('sampleTime',{key,kmTarget}),stillCurrent)
       if(!unchanged()||previous.composing||previous.state.selection.main.head!==position)throw Error('图注已变化，请重新插入时间戳。')
       const changes=captionTimestampChange(initialDoc,caption,timestamp(ms))
       previous.dispatch({changes,userEvent:'input.capture'})
@@ -938,10 +1039,10 @@ async function command(action){
       // Keep the saved editor revision stable while the worker commits the attachment.
       committingCapture=true
       const result=await retryMissingReceiver(
-        ()=>call('command',{action,key,pause:element('pause').value,context:{...context(),position,focused}}),stillCurrent)
-      if(previous===editor && result?.revision)await applyCapture(result)
+        ()=>call('command',{action,key,kmTarget,pause:element('pause').value,context:{...context(),position,focused}}),stillCurrent)
+      if(previous===editor && result?.revision)await applyCapture(result).catch(report)
     }
-  }catch(error){report(error)}
+  }catch(error){report(error);if(kmTarget)throw error}
   finally{enteringPosition=null;capturing=false;committingCapture=false}
 }
 chrome.runtime.onMessage.addListener(message=>{
@@ -1041,11 +1142,12 @@ async function exportDraft(key,formal=false){
   setTimeout(()=>URL.revokeObjectURL(url),10000)
 }
 let indexRefresh=0, searchTimer
+let indexScroll=0
 async function refreshIndex(){
   const request=++indexRefresh
   const filter=element('search').value.toLowerCase()
   const drafts=(await listDrafts())
-    .map(item=>({item,title:draftTitle(item)}))
+    .map(item=>({item,title:draftTitle(item)+(item.legacyVideoKey ? ' · '+item.migrationSources.join('、')+' 保留版本' : '')}))
     .filter(({item,title})=>(title+'\n'+item.text).toLowerCase().includes(filter))
     .sort((a,b)=>b.item.updated-a.item.updated)
   if(request!==indexRefresh)return
@@ -1059,31 +1161,61 @@ async function refreshIndex(){
   for(const [index,{item,title}] of drafts.entries()){
     const row=document.createElement('li')
     const count=counts[index]
-    row.append(title+' · '+new URL(item.url).hostname+' · '+count+' 张图 · '+new Date(item.updated).toLocaleString(),document.createElement('br'))
-    const itemButton=(title,action)=>{
+    const heading=document.createElement('button')
+    heading.className='draft-title'
+    heading.textContent=title
+    heading.onclick=()=>void selectDraft(item).catch(report)
+    const meta=document.createElement('div')
+    meta.className='draft-meta'
+    meta.textContent=new URL(item.url).hostname+' · '+count+' 张图 · '+new Date(item.updated).toLocaleDateString()
+    const actions=document.createElement('div')
+    actions.className='draft-actions'
+    row.append(heading,meta,actions)
+    const itemButton=(title,action,parent=actions)=>{
       const button=document.createElement('button')
       button.textContent=title
       button.onclick=()=>void action().catch(report)
-      row.append(button)
+      parent.append(button)
     }
-    itemButton('编辑',()=>selectDraft(item))
+    itemButton('编辑',()=>selectDraft(item,{edit:true}))
     itemButton('打开视频',async()=>{await selectDraft(item);await startReplay()})
-    itemButton('导出',()=>exportDraft(item.key))
+    const more=document.createElement('details')
+    more.className='menu draft-more'
+    const summary=document.createElement('summary')
+    summary.textContent='更多'
+    summary.setAttribute('aria-label','笔记的更多操作')
+    const options=document.createElement('div')
+    options.className='draft-options'
+    more.append(summary,options)
+    actions.append(more)
+    itemButton('导出',()=>exportDraft(item.key),options)
     itemButton('删除',async()=>{
+      if(sharedLibrary && !writable)throw Error('请先取得编辑权再删除笔记。')
       if(!confirm('删除该草稿及其截图？'))return
+      await flush()
+      if(editConflict)throw Error('请先处理未保存的修改。')
+      const previouslyWritable=video?.key===item.key && writable
       const claim=await call('claimDraft',{key:item.key})
-      if(!claim.writable)throw Error('草稿正在另一窗口编辑。')
-      await removeDraft(item.key,item.revision)
-      if(video?.key!==item.key)await call('releaseDraft',{key:item.key})
-      if(video?.key===item.key)await show(video,undefined)
+      if(!claim.writable)throw Error(claim.busy?'另一浏览器正在编辑共享资料库。':'草稿正在另一窗口编辑。')
+      try{
+        await removeDraft(item.key,item.revision)
+        if(video?.key===item.key)await show(video,undefined)
+      }finally{
+        if(!previouslyWritable)await call('releaseDraft',{key:item.key})
+      }
       await refreshIndex()
-    })
+    },options)
     rows.append(row)
   }
   element('drafts').replaceChildren(rows)
+  element('library').scrollTop=indexScroll
 }
 function toggleIndex(visible){
+  const scroll=element('library').scrollTop
+  if(!visible)indexScroll=scroll
   element('library').hidden=!visible
+  element('search').hidden=!visible
+  element('library-menu').open=false
   element('capture').hidden=visible
   const index=element('index')
   index.title=visible?'返回笔记':'草稿索引'
@@ -1094,6 +1226,7 @@ function toggleIndex(visible){
   enteringPosition=null
   updateToolbar()
   if(visible){
+    void cancelReplay().catch(report)
     scheduleMediaCheck(null)
     element('search').focus()
     void refreshIndex().catch(report)
@@ -1123,6 +1256,7 @@ function imageCleanupSize(bytes){
 
 element('clean-images').onclick=()=>void (async()=>{
   const button=element('clean-images')
+  if(sharedLibrary && !writable)return
   if(button.disabled || element('library').hidden)return
   button.disabled=true
   try{
@@ -1147,6 +1281,21 @@ element('clean-images').onclick=()=>void (async()=>{
   }
 })().catch(report)
 element('open-video').onclick=()=>void startReplay()
+element('retry-video').onclick=()=>void startReplay(replayTime)
+element('authorize-video').onclick=()=>{
+  if(!replayOrigin)return
+  const request=replayRequest
+  void chrome.permissions.request({origins:[replayOrigin]}).then(granted=>{
+    if(request!==replayRequest)return
+    if(granted)scheduleMediaCheck(0)
+    else setOffline(true,'permission','仍可点击目标视频页工具栏的 TSNotes Capture 图标。')
+  }).catch(report)
+}
+element('video-state').onclick=()=>{
+  if(!offline)return
+  const action=[...element('video-mismatch').querySelectorAll('button')].find(button=>!button.hidden)
+  if(action)action.focus()
+}
 element('reconnect').onclick=()=>{
   reconnectAttempt=0
   setOffline(true)
@@ -1155,11 +1304,13 @@ element('reconnect').onclick=()=>{
 element('follow-video').onclick=()=>void (async()=>{
   if(switching||transferring||capturing||editor?.composing)return
   await flush()
+  if(editConflict)throw Error('请先处理未保存的修改。')
   await cancelReplay()
   pinned=false
   await bind(true)
 })().catch(report)
 function scheduleSearch(){
+  indexScroll=0
   clearTimeout(searchTimer)
   indexRefresh++
   searchTimer=setTimeout(()=>{if(!element('library').hidden)void refreshIndex().catch(report)},120)
@@ -1305,8 +1456,10 @@ element('close-floating').onclick=()=>void (async()=>{
 })().catch(report)
 element('takeover').onclick=()=>void (async()=>{
   if(!video)return
-  const claim=await call('claimDraft',{key:video.key,takeover:true})
-  if(!claim.writable)throw Error('另一窗口的修改尚未保存。')
+  const activeTab=tabId ?? (await chrome.tabs.query({active:true,currentWindow:true}))[0]?.id
+  const claim=await call('claimDraft',{key:video.key,takeover:true,tabId:activeTab})
+  if(claim.writable && tabId==null)tabId=activeTab
+  if(!claim.writable)throw Error(claim.busy?'另一浏览器正在编辑共享资料库。请先在原窗口保存并释放编辑权。':'另一窗口的修改尚未保存。')
   if(pinned){
     setWritable(true)
     await show(video,await getDraft(video.key),undefined,false,claim.state)
@@ -1315,6 +1468,156 @@ element('takeover').onclick=()=>void (async()=>{
 })().catch(report)
 element('disarm').onclick=()=>void call('disarm').then(()=>status('已结束本次 KM 采集')).catch(report)
 element('arm').onclick=()=>void call('arm',{key:video?.key}).then(()=>status('已恢复本次 KM 采集')).catch(report)
+if(sharedLibrary){
+  const menu=element('library-menu')
+  document.addEventListener('pointerdown', event=>{
+    if(menu.open && !event.composedPath().includes(menu))menu.open=false
+  },true)
+  document.addEventListener('keydown', event=>{
+    if(event.key!=='Escape' || event.defaultPrevented || !menu.open)return
+    event.preventDefault()
+    menu.open=false
+    menu.querySelector('summary').focus()
+  })
+}
+
+if(sharedLibrary && !floating){
+  const dialog=element('km-settings-dialog')
+  const list=element('km-sites')
+  const feedback=element('km-feedback')
+  async function renderKMSites(){
+    const config=libraryConfig
+    const sites=await kmSiteStates()
+    list.replaceChildren()
+    for(const {origin,granted,active} of sites){
+      const row=document.createElement('li')
+      const site=new URL(origin).hostname
+      const button=document.createElement('button')
+      button.type='button'
+      button.textContent=active?'停用 KM':granted?'启用 KM':'授权并启用'
+      button.setAttribute('aria-label',button.textContent+' '+site)
+      button.disabled=!config
+      row.append(site,button)
+      list.append(row)
+      button.onclick=()=>{
+        const permission=granted ? Promise.resolve(true) : chrome.permissions.request({origins:[origin]})
+        for(const control of list.querySelectorAll('button'))control.disabled=true
+        void (async()=>{
+          if(!await permission){feedback.textContent='网站访问未授权。';return}
+          await call('setKMSite',{origin,enabled:!active})
+          feedback.textContent=active?'已停用此网站的 KM 采集。':'已启用此网站的 KM 采集。'
+        })().catch(error=>{feedback.textContent=error.message}).finally(()=>void renderKMSites().catch(report))
+      }
+    }
+  }
+  element('km-settings').hidden=false
+  element('km-settings').onclick=()=>{
+    element('library-menu').open=false
+    feedback.textContent=libraryConfig?'':'请先设置共享资料库。'
+    dialog.showModal()
+    void renderKMSites().catch(report)
+  }
+}
+
+async function startSharedLibrary(){
+  libraryConfig=await call('librarySettings')
+  updateLibraryBar()
+  if(libraryConfig)await bind(true)
+}
+
+if(sharedLibrary){
+  element('arm').hidden=true
+  element('disarm').hidden=true
+  element('library-settings').hidden=floating
+  const dialog=element('library-config')
+  const path=element('library-path')
+  const formError=element('library-config-error')
+  let choosing=false
+  const picker=element('browse-library')
+  picker.onclick=()=>void (async()=>{
+    if(choosing)return
+    choosing=true
+    picker.disabled=true
+    formError.textContent=''
+    try{
+      const chosen=await call('chooseLibraryFolder')
+      if(chosen && dialog.open)path.value=chosen
+    }catch(error){if(dialog.open)formError.textContent=error.message}
+    finally{choosing=false;picker.disabled=false}
+  })()
+  function openSettings(){
+    element('more').open=false
+    path.value=libraryConfig?.path ?? ''
+    formError.textContent=''
+    dialog.showModal()
+    path.focus()
+  }
+  element('choose-library').onclick=openSettings
+  element('library-settings').onclick=openSettings
+  element('cancel-library-config').onclick=()=>dialog.close()
+  element('library-config-form').onsubmit=event=>{
+    event.preventDefault()
+    const submit=element('confirm-library-config')
+    if(submit.disabled || choosing)return
+    submit.disabled=true
+    formError.textContent=''
+    void (async()=>{
+      try{
+        const requested=path.value.trim()
+        if(libraryConfig && requested===libraryConfig.path){
+          dialog.close()
+          return
+        }
+        if(switching || transferring || capturing || editor?.composing)throw Error('请等当前编辑操作完成后再切换。')
+        if(editConflict)throw Error('请先处理当前资料库中未保存的内容。')
+        await flush()
+        if(writable && video){
+          await call('clearContext')
+          await call('releaseDraft',{key:video.key})
+          setWritable(false)
+        }
+        await cancelReplay()
+        libraryConfig=await call('configureLibrary',{path:requested})
+        // Reload after changing roots so the two libraries never share editor
+        // history, pending writes, image URLs or the current video draft.
+        if(editor){location.reload();return}
+        dialog.close()
+        updateLibraryBar()
+        await bind(true)
+      }catch(error){
+        if(dialog.open)formError.textContent=error.message
+        else report(error)
+      }finally{submit.disabled=false}
+    })()
+  }
+  element('retry-library').onclick=()=>element('takeover').click()
+  element('release-library').onclick=()=>void (async()=>{
+    if(!writable || !video || switching || transferring || capturing || editor?.composing)return
+    if(editConflict)throw Error('请先处理未保存的修改。')
+    await flush()
+    await call('clearContext')
+    await call('releaseDraft',{key:video.key})
+    setWritable(false)
+    element('library-menu').open=false
+    status('已释放资料库编辑权。')
+  })().catch(report)
+  element('retry-library-save').onclick=()=>void (async()=>{
+    if(!video || !editor || !editConflict || switching)return
+    const claim=await call('claimDraft',{key:video.key,takeover:true})
+    if(!claim.writable)throw Error('资料库正在使用，请稍后重试。')
+    const latest=await getDraft(video.key)
+    if((latest?.revision ?? 0)!==(draft?.revision ?? 0)){
+      if(latest?.text!==editor.state.doc.toString()){
+        throw Error('磁盘中的笔记已变化。请先复制尚未保存的文字，避免覆盖其他修改。')
+      }
+      draft=latest
+    }
+    editConflict=false
+    setWritable(true)
+    await flush()
+    status('已保存')
+  })().catch(report)
+}
 let mediaTimer, mediaCheckGeneration=0
 function panelVisible(){
   return !document.hidden && !floatingCollapsed && element('library').hidden
@@ -1400,13 +1703,13 @@ if(floating){
       hostTab=result.tabId
       document.body.hidden=false
       scheduleMediaCheck()
-      return bind(true)
-    }).catch(()=>{})
+      return sharedLibrary ? startSharedLibrary() : bind(true)
+    }).catch(report)
   })
 }else{
   authorized=true
   document.body.hidden=false
-  void bind().catch(report)
+  void (sharedLibrary ? startSharedLibrary() : bind()).catch(report)
 }
 window.addEventListener('pagehide',()=>{
   unmountNoteNavigation?.()
