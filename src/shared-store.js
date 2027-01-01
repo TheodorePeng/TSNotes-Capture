@@ -164,7 +164,7 @@ export async function attachmentPayload(image){
 
 export const diskStore={
   getDraft:key=>read('get',{key}),
-  listDrafts:()=>read('list'),
+  listDrafts:withCounts=>read('list',{withCounts}),
   imageKeysFor:key=>read('imageKeys',{key}),
   imagePayloads:(key,ids)=>read('images',{key,ids}),
   async saveDraft(draft,revision,image){

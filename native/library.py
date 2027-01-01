@@ -176,10 +176,18 @@ class Library:
         with self._access():
             return self._read(self._directory(key))
 
-    def list(self):
+    def list(self, *, with_counts=False):
         with self._access():
-            return [result for folder in checked(self.drafts).glob("*")
-                    if checked(folder).is_dir() and (result := self._read(folder)) is not None]
+            drafts = []
+            for folder in checked(self.drafts).glob("*"):
+                draft = self._read(folder) if checked(folder).is_dir() else None
+                if draft is None:
+                    continue
+                if with_counts:
+                    refs = set(re.findall(r"!\[\[([a-f0-9-]+\.webp)\]\]", draft["text"], re.IGNORECASE | re.ASCII))
+                    draft["imageCount"] = sum(path.name in refs for path in self._image_paths(folder)) if refs else 0
+                drafts.append(draft)
+            return drafts
 
     def _image_paths(self, directory):
         attachments = checked(directory / "attachments")
@@ -191,13 +199,16 @@ class Library:
             directory = self._directory(key)
             if self._read(directory) is None:
                 return []
-            paths = self._image_paths(directory)
+            if ids is None:
+                paths = self._image_paths(directory)
+            else:
+                attachments = checked(directory / "attachments")
+                paths = [path for name in sorted(set(ids)) if isinstance(name, str) and IMAGE_NAME.fullmatch(name)
+                         and (path := checked(attachments / name)).exists()]
             if keys_only:
                 return [path.name for path in paths]
             result = []
             for path in paths:
-                if ids is not None and path.name not in ids:
-                    continue
                 info = checked(path.with_name(path.name + ".json"))
                 metadata = json.loads(info.read_bytes()) if info.exists() else {}
                 result.append({"id": path.name, "key": key, "ms": metadata.get("ms"),

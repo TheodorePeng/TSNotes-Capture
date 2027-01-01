@@ -88,6 +88,7 @@ const imageRefresh=StateEffect.define()
 const assetUrls=new Map()
 const unavailableImages=new Set()
 let visibleImages=new Set(), imageBytes=0, imageTimer, loadingImages=false
+let imageGeneration=0, imageIdleTimer
 let editVersion=0
 let lastPosition=null
 let internal=false
@@ -107,14 +108,20 @@ async function call(type,parameters={}) {
   return response.data
 }
 const getDraft=key=>call('getDraft',{key})
-const listDrafts=()=>call('listDrafts')
+const listDrafts=()=>call('listDrafts',{withCounts:true})
 const removeDraft=(key,revision)=>call('removeDraft',{key,revision})
 const saveDraft=(draft,revision)=>call('saveDraft',{key:draft.key,draft,revision})
 async function imagesFor(key,ids){
   const images=await call('imagesFor',{key,ids})
-  return images.map(image=>({...image,blob:new Blob([Uint8Array.from(atob(image.base64),char=>char.charCodeAt(0))],{type:image.mime})}))
+  return images.map(({base64,...image})=>{
+    const binary=atob(base64)
+    const bytes=new Uint8Array(binary.length)
+    for(let index=0;index<binary.length;index++)bytes[index]=binary.charCodeAt(index)
+    return {...image,blob:new Blob([bytes],{type:image.mime})}
+  })
 }
 function resetImages(){
+  imageGeneration++
   clearTimeout(imageTimer)
   imageTimer=null
   for(const {url} of assetUrls.values())URL.revokeObjectURL(url)
@@ -124,9 +131,25 @@ function resetImages(){
   imageBytes=0
 }
 
+function imagesVisible(){
+  return !document.hidden && !floatingCollapsed && element('library').hidden
+}
+
+function updateImageVisibility(){
+  clearTimeout(imageIdleTimer)
+  if(imagesVisible()){
+    editor?.dispatch({effects:imageRefresh.of(null)})
+    return
+  }
+  if(!assetUrls.size && !loadingImages)return
+  imageIdleTimer=setTimeout(()=>{
+    if(!imagesVisible())resetImages()
+  },15000)
+}
+
 function requestVisibleImages(ids){
   visibleImages=ids
-  if(loadingImages || imageTimer || !ids.size)return
+  if(loadingImages || imageTimer || !ids.size || !imagesVisible())return
   if(![...ids].some(id=>!assetUrls.has(id)&&!unavailableImages.has(id)))return
   imageTimer=setTimeout(()=>{
     imageTimer=null
@@ -135,7 +158,8 @@ function requestVisibleImages(ids){
 }
 
 async function loadVisibleImages(){
-  if(!editor || !video || floatingCollapsed || document.hidden || !element('library').hidden)return
+  if(!editor || !video || !imagesVisible())return
+  const imageRequest=imageGeneration
   const view=editor
   const generation=binding
   const ids=[...visibleImages].filter(id=>!assetUrls.has(id)&&!unavailableImages.has(id)).slice(0,4)
@@ -143,7 +167,7 @@ async function loadVisibleImages(){
   loadingImages=true
   try{
     const images=await imagesFor(video.key,ids)
-    if(view!==editor||generation!==binding)return
+    if(view!==editor||generation!==binding||imageRequest!==imageGeneration)return
     const found=new Set()
     for(const image of images){
       found.add(image.id)
@@ -153,8 +177,9 @@ async function loadVisibleImages(){
     for(const id of ids)if(!found.has(id))unavailableImages.add(id)
     view.dispatch({effects:imageRefresh.of(null)})
     trimImages()
+    if(!imagesVisible())updateImageVisibility()
   }catch(error){
-    if(view===editor){
+    if(view===editor && imageRequest===imageGeneration){
       for(const id of ids)unavailableImages.add(id)
       view.dispatch({effects:imageRefresh.of(null)})
       report(error)
@@ -194,6 +219,11 @@ function canConvert(view) {
 function setWritable(value) {
   if(writable!==value)publishedContext=null
   writable=value
+  if(value && leaseTimer==null)leaseTimer=setInterval(()=>void renewEditLease().catch(report),4000)
+  if(!value){
+    clearInterval(leaseTimer)
+    leaseTimer=undefined
+  }
   document.body.classList.toggle('read-only',!value || transferring)
   element('takeover').hidden=value
   updateToolbar()
@@ -1153,6 +1183,7 @@ async function refreshIndex(){
   if(request!==indexRefresh)return
   const rows=document.createDocumentFragment()
   const counts=await Promise.all(drafts.map(async ({item})=>{
+    if(Number.isSafeInteger(item.imageCount) && item.imageCount>=0)return item.imageCount
     const references=new Set([...item.text.matchAll(/!\[\[([a-f\d-]+\.webp)\]\]/gi)].map(match=>match[1]))
     if(!references.size)return 0
     return (await call('imageKeysFor',{key:item.key})).filter(id=>references.has(id)).length
@@ -1217,6 +1248,7 @@ function toggleIndex(visible){
   element('search').hidden=!visible
   element('library-menu').open=false
   element('capture').hidden=visible
+  updateImageVisibility()
   const index=element('index')
   index.title=visible?'返回笔记':'草稿索引'
   index.setAttribute('aria-label',index.title)
@@ -1653,7 +1685,7 @@ async function renewEditLease(){
   const key=video.key
   if(!await call('renewDraft',{key,dirty:context().dirty}) && key===video?.key)setWritable(false)
 }
-setInterval(()=>void renewEditLease().catch(report),4000)
+let leaseTimer
 chrome.tabs.onActivated.addListener(()=>{
   if(floating)return
   navigation++
@@ -1681,8 +1713,9 @@ chrome.tabs.onRemoved?.addListener(id=>{
   if(editor)setOffline(true,'unavailable')
 })
 document.addEventListener('visibilitychange',()=>{
+  updateImageVisibility()
   if(!document.hidden){
-    requestVisibleImages(visibleImages)
+    if(!element('library').hidden)void refreshIndex().catch(report)
     void renewEditLease().catch(report)
     scheduleMediaCheck(0)
   }else scheduleMediaCheck()
@@ -1692,7 +1725,7 @@ if(floating){
   window.addEventListener('message',event=>{
     if(event.source!==window.parent||!authorized||event.data?.type!=='tsnotesCapture.visibility')return
     floatingCollapsed=event.data.collapsed===true
-    if(!floatingCollapsed)requestVisibleImages(visibleImages)
+    updateImageVisibility()
     scheduleMediaCheck(floatingCollapsed?idleProbeDelay():0)
   })
   window.addEventListener('message',function mount(event){
@@ -1713,8 +1746,11 @@ if(floating){
 }
 window.addEventListener('pagehide',()=>{
   unmountNoteNavigation?.()
+  clearTimeout(imageIdleTimer)
   resetImages()
   clearTimeout(mediaTimer)
+  clearInterval(leaseTimer)
+  leaseTimer=undefined
   mediaCheckGeneration++
   if(writable&&video)void flush().then(()=>call('releaseDraft',{key:video.key})).catch(()=>{})
 })

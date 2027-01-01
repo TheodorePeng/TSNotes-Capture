@@ -80,6 +80,22 @@ class LibraryTests(unittest.TestCase):
             self.assertTrue(request(reopened, "open", path=str(self.path), libraryId=info["id"])["ok"])
             self.assertEqual(request(reopened, "get", key=updated["key"])["value"], updated)
 
+    def test_history_counts_track_current_attachments_across_connections(self):
+        with host() as writer, host() as reader:
+            info = request(writer, "open", path=str(self.path), initialize=True)["value"]
+            self.assertTrue(request(reader, "open", path=str(self.path), libraryId=info["id"])["ok"])
+            lease = request(writer, "acquire")["value"]["lease"]
+            draft = {**self.draft, "text": "- ![[abcd.webp]] ![[abcd.webp]] ![[fedc.webp]] ![[ABCD.webp]]"}
+            self.assertTrue(request(writer, "save", lease=lease, revision=0, draft=draft, image=self.image)["ok"])
+            self.assertEqual(request(reader, "list")["value"], [draft])
+            self.assertEqual(request(reader, "list", withCounts=True)["value"], [{**draft, "imageCount": 1}])
+            self.assertEqual(request(reader, "images", key=draft["key"], ids=["missing.webp"])["value"], [])
+            images = request(reader, "images", key=draft["key"], ids=["abcd.webp", "abcd.webp"])["value"]
+            self.assertEqual([image["base64"] for image in images], [self.image["base64"]])
+            updated = {**draft, "revision": 2, "text": "- 无引用"}
+            self.assertTrue(request(writer, "save", lease=lease, revision=1, draft=updated)["ok"])
+            self.assertEqual(request(reader, "list", withCounts=True)["value"], [{**updated, "imageCount": 0}])
+
     def test_interrupted_transaction_is_completed_by_next_writer(self):
         library = Library(self.path, initialize=True)
         self.addCleanup(library.release)

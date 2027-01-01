@@ -106,7 +106,7 @@ class Connection:
         if op == "get":
             return self.library.get(request["key"])
         if op == "list":
-            return self.library.list()
+            return self.library.list(with_counts=request.get("withCounts") is True)
         if op == "imageKeys":
             return self.library.images(request["key"], keys_only=True)
         if op == "images":

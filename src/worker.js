@@ -201,7 +201,7 @@ async function run(message,sender) {
     await requireLibraryContext(message)
   }
   if(message.type==='previewImageCleanup' || message.type==='cleanUnusedImages')return imageCleanup(message,sender)
-  if(message.type==='listDrafts')return listDrafts()
+  if(message.type==='listDrafts')return listDrafts(message.withCounts===true)
   if(message.type==='getDraft')return (await getDraft(message.key)) ?? null
   if(message.type==='imageKeysFor')return imageKeysFor(message.key)
   if(message.type==='imagesFor'){
